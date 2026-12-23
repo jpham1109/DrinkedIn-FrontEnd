@@ -5,7 +5,7 @@ import styles from './CategoriesContainer.module.css'
 import background from '../../../images/bg.jpeg'
 import { useGetCocktailsQuery } from '../../cocktails/cocktailsSlice'
 import CategoryCard from '../CategoryCard/CategoryCard'
-import { selectPublicCategories } from '../categoriesSlice'
+import { selectPublicCategories, useGetCategoriesQuery } from '../categoriesSlice'
 
 let SearchCategory = ({ searchText, onSearch }) => {
 	return (
@@ -24,6 +24,9 @@ const CategoriesContainer = () => {
 	// Home/CategoryIndex.jsx's own useGetCocktailsQuery() call already
 	// documents: app-boot's dispatch (index.js) can't be relied on alone.
 	useGetCocktailsQuery()
+	// Its own categories subscription too (FE-1): a session change resets
+	// the API cache, which drops index.js's startup prefetch for good.
+	useGetCategoriesQuery()
 	const [searchText, setSearchText] = useState('')
 	const categories = useSelector(selectPublicCategories)
 

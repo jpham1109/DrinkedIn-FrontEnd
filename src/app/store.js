@@ -2,6 +2,7 @@ import { configureStore } from '@reduxjs/toolkit'
 import { apiSlice } from '../features/api/apiSlice.js'
 import authReducer from '../features/auth/authSlice.js'
 import csrfReducer from '../features/csrf/csrfSlice.js'
+import sessionReducer from '../features/session/sessionSlice.js'
 import { persistStore, persistReducer } from 'redux-persist'
 import storage from 'redux-persist/lib/storage'
 import {
@@ -28,6 +29,9 @@ const store = configureStore({
 		// the CSRF token must stay in memory only, never persisted to
 		// localStorage (ai/auth-migration-plan.md PR 2 "CSRF token lifecycle").
 		csrf: csrfReducer,
+		// Not persisted either: the session epoch and account status describe
+		// this page load only (features/session/sessionSlice.js).
+		session: sessionReducer,
 		// Add the generated reducer as a specific top-level slice
 		[apiSlice.reducerPath]: apiSlice.reducer,
 	},

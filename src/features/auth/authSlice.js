@@ -1,5 +1,6 @@
 import { createSelector, createSlice } from '@reduxjs/toolkit'
 import { apiSlice } from '../api/apiSlice'
+import { accountConfirmed, accountSwitched, sessionBegan, sessionEnded, unlessStale } from '../session/sessionSlice'
 
 export const authApi = apiSlice.injectEndpoints({
 	endpoints: (builder) => ({
@@ -16,7 +17,10 @@ export const authApi = apiSlice.injectEndpoints({
 				method: 'POST',
 				body,
 			}),
-			invalidatesTags: ['User'],
+			// No invalidatesTags (FE-1): the signup handler starts a new
+			// session, which resets the whole API cache and hydrates the
+			// account through a fresh GET /me (decisions.md #38 item 10).
+			// Invalidating 'User' as well fired a second, redundant /me.
 		}),
 		getUser: builder.query({
 			query: () => ({
@@ -31,7 +35,10 @@ export const authApi = apiSlice.injectEndpoints({
 				method: 'PATCH',
 				body: formData,
 			}),
-			invalidatesTags: (result, error, arg) => [{ type: 'User', id: arg.id }],
+			// arg is FormData, so arg.id is undefined: a wildcard on 'User'
+			// that refetches /me, whose result then replaces the stored
+			// account. Never for an obsolete (STALE_SESSION) response.
+			invalidatesTags: unlessStale((result, error, arg) => [{ type: 'User', id: arg.id }]),
 		}),
 		// This needs to be worked on
 		deleteUser: builder.mutation({
@@ -39,24 +46,19 @@ export const authApi = apiSlice.injectEndpoints({
 				url: `/users/${id}`,
 				method: 'DELETE',
 			}),
-			invalidatesTags: (result, error, arg) => [{ type: 'User', id: arg.id }],
+			invalidatesTags: unlessStale((result, error, arg) => [{ type: 'User', id: arg.id }]),
 		}),
 		// Ends the Rails session (ai/auth-migration-plan.md PR 2). CSRF
 		// token attachment happens globally via apiSlice.js's
 		// prepareHeaders — nothing endpoint-specific needed here.
 		//
-		// invalidatesTags only on success (the function form, not a bare
-		// array): a failed logout must not touch the cached /me result —
-		// NavBar's own handler already does an explicit forced /me check in
-		// its failure path (fix/logout-csrf-reliability), and invalidating
-		// here too on every failed attempt would race an unrelated second
-		// refetch against that one. On success, invalidating 'User' forces
-		// every active useGetUserQuery() subscriber (App.jsx, NavBar.jsx,
-		// AuthGate.jsx, ProtectedRoute.jsx all share the one no-arg cache
-		// entry) to refetch /me immediately — confirmed to come back 401 —
-		// so stale authenticated data from before logout can never be read
-		// from the RTK Query cache again, independent of anything a
-		// specific component does with the mutation's own result.
+		// No invalidatesTags (FE-1). A confirmed logout ends the session
+		// (endSession in apiSlice.js), which resets the whole API cache:
+		// stale authenticated data — the /me entry and any draft-bearing
+		// cocktail data — is removed rather than refetched, and the mounted
+		// useGetUserQuery() hooks re-subscribe to one fresh /me. A failed
+		// logout still leaves the cached /me untouched for NavBar's own
+		// forced /me check (fix/logout-csrf-reliability).
 		logoutSession: builder.mutation({
 			// keepalive: true — fetchBaseQuery spreads extra query-object
 			// keys straight into the native fetch() call, so this is
@@ -75,7 +77,6 @@ export const authApi = apiSlice.injectEndpoints({
 				method: 'DELETE',
 				keepalive: true,
 			}),
-			invalidatesTags: (result, error) => (error ? [] : ['User']),
 		}),
 	}),
 })
@@ -107,6 +108,9 @@ export const authSlice = createSlice({
 		},
 
 		updateUserProfile: (state, action) => {
+			// No account (logged out, or between sessions): a late response
+			// has nothing to apply to.
+			if (!state.user) return state
 			return {
 				...state,
 				user: {
@@ -117,6 +121,9 @@ export const authSlice = createSlice({
 		},
 
 		addUserCocktail: (state, action) => {
+			// No account (logged out, or between sessions): a late response
+			// has nothing to apply to.
+			if (!state.user) return state
 			return {
 				...state,
 				user: {
@@ -127,6 +134,9 @@ export const authSlice = createSlice({
 		},
 
 		addUsersLike: (state, action) => {
+			// No account (logged out, or between sessions): a late response
+			// has nothing to apply to.
+			if (!state.user) return state
 			return {
 				...state,
 				user: {
@@ -137,6 +147,9 @@ export const authSlice = createSlice({
 		},
 
 		deleteUsersLike: (state, action) => {
+			// No account (logged out, or between sessions): a late response
+			// has nothing to apply to.
+			if (!state.user) return state
 			const updatedLikes = state.user.likes.filter(
 				(like) => like.id !== action.payload
 			)
@@ -150,6 +163,9 @@ export const authSlice = createSlice({
 		},
 
 		addUserToFollow: (state, action) => {
+			// No account (logged out, or between sessions): a late response
+			// has nothing to apply to.
+			if (!state.user) return state
 			return {
 				...state,
 				user: {
@@ -160,6 +176,9 @@ export const authSlice = createSlice({
 		},
 
 		deleteUserFollowed: (state, action) => {
+			// No account (logged out, or between sessions): a late response
+			// has nothing to apply to.
+			if (!state.user) return state
 			//new array of followed users that does not include the user that was unfollowed
 			const followedUsers = state.user.followed_users.filter(
 				(follow) => follow.id !== action.payload
@@ -174,6 +193,9 @@ export const authSlice = createSlice({
 		},
 
 		deleteUsersFollower: (state, action) => {
+			// No account (logged out, or between sessions): a late response
+			// has nothing to apply to.
+			if (!state.user) return state
 			// new array of followers that does not include the user that was removed from list of followers
 			const followers = state.user.following_users.filter(
 				(following) => following.id !== action.payload
@@ -187,6 +209,9 @@ export const authSlice = createSlice({
 			}
 		},
 		updateUsersCocktail: (state, action) => {
+			// No account (logged out, or between sessions): a late response
+			// has nothing to apply to.
+			if (!state.user) return state
 			const cocktails = state.user.cocktails.map((cocktail) => {
 				if (cocktail.id === action.payload.id) {
 					return action.payload
@@ -204,6 +229,9 @@ export const authSlice = createSlice({
 		},
 
 		deleteUsersCocktail: (state, action) => {
+			// No account (logged out, or between sessions): a late response
+			// has nothing to apply to.
+			if (!state.user) return state
 			const updatedCocktailsCreated = state.user.cocktails.filter(
 				(cocktail) => cocktail.id !== action.payload
 			)
@@ -222,6 +250,26 @@ export const authSlice = createSlice({
 				user: null,
 			}
 		},
+	},
+	extraReducers: (builder) => {
+		builder
+			// A new session: the provisional account (the login/signup
+			// response, which omits an editor's drafts) or null. Not
+			// authoritative until accountConfirmed.
+			.addCase(sessionBegan, (state, action) => {
+				state.user = action.payload?.user ?? null
+			})
+			.addCase(sessionEnded, (state) => {
+				state.user = null
+			})
+			// GET /me for the current session REPLACES the stored account
+			// (decisions.md #38 item 10), never merges into it.
+			.addCase(accountConfirmed, (state, action) => {
+				state.user = action.payload
+			})
+			.addCase(accountSwitched, (state, action) => {
+				state.user = action.payload
+			})
 	},
 })
 

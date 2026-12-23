@@ -8,6 +8,7 @@ import { cn } from '../../../util/cn'
 import { personFromBartender } from '../../../util/personFromBartender'
 import { selectCocktailById } from '../cocktailsSlice'
 import { useLikeCocktail } from '../useLikeCocktail'
+import { selectIsConfirmedEditor } from '../../session/sessionSlice'
 
 // Ported from Design/drinked-in-ui-redesign/components/drinkedin/cocktail-card.tsx
 // (ai/v1-redesign-plan.md PR6), restyled onto the V1 design system.
@@ -51,11 +52,18 @@ export function CocktailImage({ src, alt, name, className }) {
 
 const CocktailCard = ({ id }) => {
 	const cocktail = useSelector((state) => selectCocktailById(state, id))
+	const isConfirmedEditor = useSelector(selectIsConfirmedEditor)
 	const { liked, count, toggle, pending } = useLikeCocktail(id)
 
 	if (!cocktail) {
 		return <p className="text-pretty text-sm text-muted-foreground">Cocktail not found.</p>
 	}
+
+	// Draft visibility (FE-1): public lists already exclude drafts, but cards
+	// are also rendered by id (Profile's tabs). A draft card renders only for
+	// an account /me has confirmed as an editor in this session — never for a
+	// persisted, provisional or unconfirmed one.
+	if (cocktail.published_at == null && !isConfirmedEditor) return null
 
 	const { name, ingredients, photo, bartender } = cocktail
 	const href = `/cocktails/${id}`

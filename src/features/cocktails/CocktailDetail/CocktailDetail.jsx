@@ -9,7 +9,8 @@ import { FollowButton, LikeButton } from '../../../components/design-system/Togg
 import { selectCurrentUser } from '../../auth/authSlice'
 import { personFromBartender } from '../../../util/personFromBartender'
 import { CocktailImage } from '../CocktailCard/CocktailCard'
-import { useGetCocktailQuery } from '../cocktailsSlice'
+import { useGetCocktailQuery, useGetCocktailsQuery } from '../cocktailsSlice'
+import { selectIsAccountChecking, selectIsConfirmedEditor } from '../../session/sessionSlice'
 import { useFollowBartender } from '../useFollowBartender'
 import { useLikeCocktail } from '../useLikeCocktail'
 
@@ -161,7 +162,14 @@ const CocktailDetail = () => {
 		refetch,
 	} = useGetCocktailQuery(numericId)
 
+	// The like count comes from the list cache (useLikeCocktail), so this
+	// screen keeps that list subscribed itself (FE-1): index.js's startup
+	// prefetch doesn't survive a session reset.
+	useGetCocktailsQuery()
+
 	const currentUser = useSelector(selectCurrentUser)
+	const isAccountChecking = useSelector(selectIsAccountChecking)
+	const isConfirmedEditor = useSelector(selectIsConfirmedEditor)
 	const { liked, count, toggle: toggleLike, pending: likePending } = useLikeCocktail(numericId)
 	const { following, toggle: toggleFollow, pending: followPending } = useFollowBartender(cocktail?.bartender)
 
@@ -182,6 +190,17 @@ const CocktailDetail = () => {
 
 	if (!cocktail) {
 		return <CocktailNotFound />
+	}
+
+	// Draft visibility (FE-1). The backend only returns a draft to an
+	// editor's session, and every session change resets this cache. As a
+	// second line of defense, a draft renders only for an account /me has
+	// confirmed as an editor in this session: never on a persisted,
+	// provisional or unconfirmed account, and never while the account is
+	// still being checked. This is the editor's preview of their own draft,
+	// not editor gating (FE-2).
+	if (cocktail.published_at == null && !isConfirmedEditor) {
+		return isAccountChecking ? <CocktailDetailSkeleton /> : <CocktailNotFound />
 	}
 
 	const { name, description, ingredients, execution, photo, category, bartender } = cocktail

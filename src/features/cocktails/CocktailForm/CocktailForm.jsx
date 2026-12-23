@@ -6,9 +6,10 @@ import { Button } from '../../../components/design-system/Button'
 import { Input, Select, Textarea } from '../../../components/design-system/Field'
 import { ErrorState } from '../../../components/design-system/States'
 import { cocktailFormOptions } from '../../../data/formOptions'
-import { selectAllCategories } from '../../categories/categoriesSlice'
+import { selectAllCategories, useGetCategoriesQuery } from '../../categories/categoriesSlice'
 import { addUserCocktail, selectCurrentUsersId } from '../../auth/authSlice'
 import { useAddNewCocktailMutation } from '../cocktailsSlice'
+import { isStaleSessionError, useSessionGuard } from '../../session/sessionSlice'
 
 // Restyled onto the V1 design system (ai/v1-redesign-plan.md PR6).
 // Deliberately NOT swapped for v0's AddCocktailForm (add-cocktail-form.tsx)
@@ -26,9 +27,13 @@ import { useAddNewCocktailMutation } from '../cocktailsSlice'
 function CocktailForm({ onCancel }) {
 	const [addNewCocktail, { isLoading }] = useAddNewCocktailMutation()
 	const userId = useSelector(selectCurrentUsersId)
+	// Own subscription (FE-1): index.js's startup prefetch doesn't survive a
+	// session reset.
+	useGetCategoriesQuery()
 	const categories = useSelector(selectAllCategories)
 	const dispatch = useDispatch()
 	const navigate = useNavigate()
+	const beginGuard = useSessionGuard()
 
 	const {
 		formState: { errors },
@@ -55,14 +60,16 @@ function CocktailForm({ onCancel }) {
 		// append userId to body FormData object in snake case form for Rails backend
 		body.append('cocktail[user_id]', userId)
 
+		const isCurrent = beginGuard()
 		try {
-			await addNewCocktail(body)
-				.unwrap()
-				.then((cocktail) => {
-					dispatch(addUserCocktail(cocktail))
-					navigate(`/cocktails/${cocktail.id}`)
-				})
+			const cocktail = await addNewCocktail(body).unwrap()
+			// A session change since submitting: never add the previous
+			// session's cocktail to the current account.
+			if (!isCurrent()) return
+			dispatch(addUserCocktail(cocktail))
+			navigate(`/cocktails/${cocktail.id}`)
 		} catch (requestError) {
+			if (!isCurrent() || isStaleSessionError(requestError)) return
 			console.error('Failed to add cocktail:', requestError)
 			requestError &&
 				setAddCocktailError(`Failed to add cocktail: ${requestError} `)

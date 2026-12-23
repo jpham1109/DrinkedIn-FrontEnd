@@ -9,7 +9,12 @@ import { Tabs } from '../../../components/design-system/Tabs'
 import { FollowButton } from '../../../components/design-system/Toggles'
 import { cn } from '../../../util/cn'
 import CocktailCard from '../../cocktails/CocktailCard/CocktailCard'
-import { selectCocktailById, useDeleteCocktailMutation } from '../../cocktails/cocktailsSlice'
+import {
+	selectCocktailById,
+	useDeleteCocktailMutation,
+	useGetCocktailsQuery,
+} from '../../cocktails/cocktailsSlice'
+import { isStaleSessionError, useSessionGuard } from '../../session/sessionSlice'
 import { useDeleteFollowMutation } from '../../follows/followsSlice'
 import { Error } from '../../../components/Error'
 import ProfileInfo from '../ProfileInfo/ProfileInfo'
@@ -109,6 +114,13 @@ const Profile = () => {
 
 	const [deleteCocktail] = useDeleteCocktailMutation()
 	const [deleteFollow] = useDeleteFollowMutation()
+	const beginGuard = useSessionGuard()
+
+	// Profile subscribes to the cocktail list itself (§3.2, FE-1): its
+	// Creations and Liked tabs look cocktails up by id from that cache, and
+	// on a direct page load (or after a session reset) nothing else may
+	// have loaded it.
+	useGetCocktailsQuery()
 
 	// Liked-tab snapshot (approved behavior, ai/v1-redesign-plan.md PR8,
 	// decision #8): captured ONCE at mount from currentUser.likes — never
@@ -163,34 +175,42 @@ const Profile = () => {
 	const handleUnfollow = useCallback(
 		async (followedId) => {
 			setPendingFollowId(followedId)
+			const isCurrent = beginGuard()
 			try {
 				await deleteFollow(followedId).unwrap()
+				if (!isCurrent()) return
 				dispatch(deleteUserFollowed(followedId))
 			} catch (requestError) {
+				if (!isCurrent() || isStaleSessionError(requestError)) return
 				console.error('Failed to unfollow:', requestError)
 			} finally {
 				setPendingFollowId(null)
 			}
 		},
-		[deleteFollow, dispatch]
+		[beginGuard, deleteFollow, dispatch]
 	)
 
 	const runConfirm = useCallback(async () => {
 		if (!confirm) return
 		setConfirming(true)
+		const isCurrent = beginGuard()
 		try {
 			if (confirm.kind === 'delete') {
 				const deletedName = confirmCocktail?.name
 				await deleteCocktail(confirm.id).unwrap()
+				if (!isCurrent()) return
 				dispatch(deleteUsersCocktail(confirm.id))
 				setNotice(`${deletedName} was deleted.`)
 			} else {
 				await deleteFollow(confirm.id).unwrap()
+				if (!isCurrent()) return
 				dispatch(deleteUsersFollower(confirm.id))
 				setNotice(`${confirm.name} was removed from your followers.`)
 			}
 			setConfirm(null)
 		} catch (requestError) {
+			// Obsolete (a session change since confirming): no error.
+			if (!isCurrent() || isStaleSessionError(requestError)) return
 			// Mutation failed — leave the item in place and the dialog open
 			// rather than optimistically removing it or announcing success;
 			// no dispatch, no notice. The ErrorState pattern isn't used here
@@ -200,7 +220,7 @@ const Profile = () => {
 		} finally {
 			setConfirming(false)
 		}
-	}, [confirm, confirmCocktail, deleteCocktail, deleteFollow, dispatch])
+	}, [beginGuard, confirm, confirmCocktail, deleteCocktail, deleteFollow, dispatch])
 
 	const creationsTab = {
 		id: 'creations',

@@ -1,9 +1,24 @@
 import { createEntityAdapter, createSelector } from '@reduxjs/toolkit'
 import { apiSlice } from '../api/apiSlice'
+import { unlessStale } from '../session/sessionSlice'
 
 const cocktailsAdapter = createEntityAdapter()
 
 const initialState = cocktailsAdapter.getInitialState()
+
+// Cache tags (ai/editorial-controls-plan.md §3.2 "Cache tags", FE-1).
+// Provider and invalidation sides were corrected together: before FE-1,
+// getCocktails' tags were nested arrays (tag type undefined) and every
+// mutation's id was undefined, a wildcard — the only reason the list ever
+// refreshed. Fixing one side alone silently breaks list refresh.
+//
+// byId() uses Number() so an undefined id becomes NaN, which matches no
+// tag, instead of undefined, which RTK treats as a wildcard.
+export const COCKTAIL_LIST_TAG = { type: 'Cocktail', id: 'LIST' }
+export const cocktailTag = (id) => ({ type: 'Cocktail', id: Number(id) })
+// What any write to one cocktail invalidates: the list, plus that
+// cocktail's own detail entry. FE-5's publish/unpublish reuse this.
+export const cocktailWriteTags = (id) => [COCKTAIL_LIST_TAG, cocktailTag(id)]
 
 export const cocktailsApi = apiSlice.injectEndpoints({
 	endpoints: (builder) => ({
@@ -12,30 +27,14 @@ export const cocktailsApi = apiSlice.injectEndpoints({
 			transformResponse: (res) => {
 				return cocktailsAdapter.setAll(initialState, res)
 			},
-			providesTags: (result = [], error, arg) => [
-				// if we have a result, we want to invalidate the query whenever we add or update a cocktail
-				'Cocktail',
-				result?.ids
-					? [
-							...result.ids.map(({ id }) => ({ type: 'Cocktail', id })),
-							[{ type: 'Cocktail', id: 'LIST' }],
-					  ]
-					: [{ type: 'Cocktail', id: 'LIST' }],
-			],
+			providesTags: (result) =>
+				result?.ids ? [COCKTAIL_LIST_TAG, ...result.ids.map(cocktailTag)] : [COCKTAIL_LIST_TAG],
 		}),
 		getCocktail: builder.query({
 			query: (id) => `/cocktails/${id}`,
-			// arg IS the id (see query above), not an object with an .id
-			// property — `arg.id` was always undefined, so this endpoint's
-			// own per-cocktail cache was never actually tagged with a
-			// matching id and could never be specifically invalidated (e.g.
-			// by deleteLike/deleteCocktail's `{type:'Cocktail', id: arg.id}`
-			// invalidation). Had zero consumers before CocktailDetail's
-			// migration (ai/v1-redesign-plan.md PR7), so this was latent.
-			providesTags: (result, error, arg) => [
-				{ type: 'Cocktail', id: arg },
-				'Like',
-			],
+			// arg IS the id. 'Like' stays so deleteCocktail's 'Like'
+			// invalidation keeps a target.
+			providesTags: (result, error, arg) => [cocktailTag(arg), 'Like'],
 		}),
 		addNewCocktail: builder.mutation({
 			query: (body) => ({
@@ -43,44 +42,24 @@ export const cocktailsApi = apiSlice.injectEndpoints({
 				method: 'POST',
 				body,
 			}),
-			transformResponse: (res) => {
-				cocktailsAdapter.addOne(initialState, res)
-				return res
-			},
-			invalidatesTags: (result, error, arg) => [
-				{ type: 'Cocktail', id: arg.id },
-				{ type: 'Cocktail', id: 'LIST' }, // Invalidate the list tag to trigger a refetch
-			],
+			invalidatesTags: unlessStale([COCKTAIL_LIST_TAG]),
 		}),
+		// ({ id, body }): the id is explicit, so the URL and the invalidated
+		// detail tag are always the real cocktail.
 		editCocktail: builder.mutation({
-			query: (updatedFields) => ({
-				url: `/cocktails/${updatedFields.get('id')}`,
+			query: ({ id, body }) => ({
+				url: `/cocktails/${id}`,
 				method: 'PATCH',
-				body: updatedFields,
+				body,
 			}),
-			transformResponse: (res) => {
-				cocktailsAdapter.updateOne(initialState, res)
-				return res
-			},
-			invalidatesTags: (result, error, arg) => [
-				{ type: 'Cocktail', id: 'LIST' },
-				{ type: 'Cocktail', id: arg.id },
-			],
+			invalidatesTags: unlessStale((result, error, { id }) => cocktailWriteTags(id)),
 		}),
 		deleteCocktail: builder.mutation({
 			query: (id) => ({
 				url: `/cocktails/${id}`,
 				method: 'DELETE',
 			}),
-			transformResponse: (res) => {
-				cocktailsAdapter.removeOne(initialState, res)
-				return cocktailsAdapter.getInitialState()
-			},
-			invalidatesTags: (result, error, arg) => [
-				{ type: 'Cocktail', id: 'LIST' },
-				{ type: 'Cocktail', id: arg.id },
-				'Like',
-			],
+			invalidatesTags: unlessStale((result, error, id) => [...cocktailWriteTags(id), 'Like']),
 		}),
 	}),
 })
@@ -116,8 +95,12 @@ export const { selectAll: selectAllCocktails, selectById: selectCocktailById } =
 // real, already-existing column (confirmed via db/schema.rb) that just
 // wasn't serialized until PR9 — exposed in CocktailSerializer specifically
 // so this tie-break is possible, not invented client-side from nothing.
+// A missing likes_count counts as 0 (the API always sends an integer; this
+// only keeps the comparator consistent).
 function byLikesThenRecency(a, b) {
-	if (b.likes_count !== a.likes_count) return b.likes_count - a.likes_count
+	const likesA = a.likes_count ?? 0
+	const likesB = b.likes_count ?? 0
+	if (likesB !== likesA) return likesB - likesA
 	const byDate = new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
 	if (byDate !== 0) return byDate
 	return a.id - b.id
@@ -128,7 +111,18 @@ function byLikesThenRecency(a, b) {
 // .limit/.page anywhere and render_collection never includes pagination
 // meta — so every selector below is a genuine platform-wide view, not a
 // partial one.
-export const selectCocktailsRankedByLikes = createSelector(selectAllCocktails, (cocktails) =>
+// Public discovery reads ONLY published cocktails (§3.2 "Public views read
+// only published cocktails"). An editor's GET /cocktails also returns
+// drafts (published_at null); they must never reach Hero, Popular, category
+// counts or previews, the cocktail index or search. For non-editors this
+// filter changes nothing: the backend already excludes drafts for them.
+// selectAllCocktails stays unfiltered only for by-id lookups and FE-5's
+// editor-only Drafts/All filter.
+export const selectPublishedCocktails = createSelector(selectAllCocktails, (cocktails) =>
+	cocktails.filter((cocktail) => cocktail.published_at != null)
+)
+
+export const selectCocktailsRankedByLikes = createSelector(selectPublishedCocktails, (cocktails) =>
 	[...cocktails].sort(byLikesThenRecency)
 )
 
@@ -157,7 +151,7 @@ export const selectCocktailsRankedByLikes = createSelector(selectAllCocktails, (
 // plain object so an unmatched numeric id reliably reads back `undefined`
 // (no risk of colliding with Object.prototype keys, and no silent
 // string/number key mismatch like a plain object would allow).
-export const selectCocktailsByCategoryId = createSelector(selectAllCocktails, (cocktails) => {
+export const selectCocktailsByCategoryId = createSelector(selectPublishedCocktails, (cocktails) => {
 	const map = new Map()
 	for (const cocktail of cocktails) {
 		if (!cocktail.category) continue
