@@ -1,9 +1,10 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useDispatch, useSelector } from 'react-redux'
 import { useAuthGate } from '../../components/design-system/AuthGate'
 import { addUsersLike, deleteUsersLike, selectCurrentUser } from '../auth/authSlice'
 import { useAddNewLikeMutation, useDeleteLikeMutation } from '../likes/likesSlice'
 import { selectCocktailById } from './cocktailsSlice'
+import { isStaleSessionError, useSessionGuard } from '../session/sessionSlice'
 
 // Extracted from the original CocktailCard.jsx (ai/v1-redesign-plan.md
 // PR6) — same mutations, same Redux updates, same AuthGate integration,
@@ -46,15 +47,27 @@ export function useLikeCocktail(id) {
 		[currentUser, id]
 	)
 	const [likeRecord, setLikeRecord] = useState(initialLike)
+	// Follow the stored account (FE-1): hydration, a logout or an account
+	// switch replaces it while this component stays mounted, and the heart
+	// must never keep showing the previous account's like. A successful
+	// toggle updates the store with the same record, so this agrees with it.
+	useEffect(() => {
+		setLikeRecord(initialLike)
+	}, [initialLike])
+	const beginGuard = useSessionGuard()
 
 	const toggle = useCallback(() => {
 		requireAuth({ kind: 'like', subject: cocktail?.name }, async () => {
+			const isCurrent = beginGuard()
 			if (likeRecord) {
 				try {
-					await deleteLike(likeRecord.id).unwrap()
+					await deleteLike({ id: likeRecord.id, cocktailId: id }).unwrap()
+					// Only apply to the session that made the request.
+					if (!isCurrent()) return
 					setLikeRecord(null)
 					dispatch(deleteUsersLike(likeRecord.id))
 				} catch (requestError) {
+					if (!isCurrent() || isStaleSessionError(requestError)) return
 					console.error('Failed to unlike:', requestError)
 				}
 			} else {
@@ -63,14 +76,16 @@ export function useLikeCocktail(id) {
 						liker_id: currentUser.id,
 						liked_cocktail_id: id,
 					}).unwrap()
+					if (!isCurrent()) return
 					setLikeRecord(newLike)
 					dispatch(addUsersLike(newLike))
 				} catch (requestError) {
+					if (!isCurrent() || isStaleSessionError(requestError)) return
 					console.error('Failed to like:', requestError)
 				}
 			}
 		})
-	}, [addNewLike, cocktail?.name, currentUser?.id, deleteLike, dispatch, id, likeRecord, requireAuth])
+	}, [addNewLike, beginGuard, cocktail?.name, currentUser?.id, deleteLike, dispatch, id, likeRecord, requireAuth])
 
 	return {
 		liked: Boolean(likeRecord),

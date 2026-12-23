@@ -122,12 +122,15 @@ const followerIdentity = {
 	avatar: null,
 }
 
+// fetchBaseQuery calls fetch with a Request object; tolerate a URL string.
+const requestUrl = (request) => (typeof request === 'string' ? request : request.url)
+
 async function openTab(name) {
 	await userEvent.click(screen.getByRole('tab', { name: new RegExp(name, 'i') }))
 }
 
 describe('Profile — Following/Followers tabs', () => {
-	it('renders the Following tab from the nested followee identity, with no network request made', async () => {
+	it('renders the Following tab from the nested followee identity, with no /users request', async () => {
 		mockFetch()
 		const user = baseUser({
 			followed_users: [{ id: 10, follower_id: 1, followee_id: 2, followee: bartenderIdentity }],
@@ -137,7 +140,10 @@ describe('Profile — Following/Followers tabs', () => {
 		await openTab('following')
 
 		expect(await screen.findByText('Alex Rivera')).toBeInTheDocument()
-		expect(global.fetch).not.toHaveBeenCalled()
+		// Profile subscribes to GET /cocktails itself (FE-1), so fetch IS
+		// called — but never for any /users identity lookup, which is what
+		// this test protects.
+		expect(global.fetch.mock.calls.some(([request]) => requestUrl(request).includes('/users'))).toBe(false)
 	})
 
 	it('renders the Followers tab from the nested follower identity', async () => {
@@ -150,7 +156,10 @@ describe('Profile — Following/Followers tabs', () => {
 		await openTab('followers')
 
 		expect(await screen.findByText('Sam Okafor')).toBeInTheDocument()
-		expect(global.fetch).not.toHaveBeenCalled()
+		// Profile subscribes to GET /cocktails itself (FE-1), so fetch IS
+		// called — but never for any /users identity lookup, which is what
+		// this test protects.
+		expect(global.fetch.mock.calls.some(([request]) => requestUrl(request).includes('/users'))).toBe(false)
 	})
 
 	it('excludes a legacy followed_users entry with no nested followee, and the tab count matches only the visible row', async () => {

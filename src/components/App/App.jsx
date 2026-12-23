@@ -1,20 +1,18 @@
 import { Navigate, Route, Routes } from 'react-router-dom'
 import Styles from './App.module.css'
 import React, { Suspense, useEffect } from 'react'
-import { useDispatch } from 'react-redux'
+import { useDispatch, useSelector } from 'react-redux'
 import NavBar from '../NavBar/NavBar'
 import { AuthGateProvider } from '../design-system/AuthGate'
+import { Button } from '../design-system/Button'
 import { Footer } from '../design-system/Footer'
+import { ErrorState } from '../design-system/States'
 import { RouteErrorBoundary } from './RouteErrorBoundary'
-import {
-	logoutUser,
-	setCredentials,
-	useGetUserQuery,
-} from '../../features/auth/authSlice'
-import {
-	refreshCsrfToken,
-	useLazyGetCsrfTokenQuery,
-} from '../../features/csrf/csrfSlice'
+import { hydrateAccount } from '../../features/api/apiSlice'
+import { useGetUserQuery } from '../../features/auth/authSlice'
+import { refreshCsrfToken } from '../../features/csrf/csrfSlice'
+import { selectAccountStatus } from '../../features/session/sessionSlice'
+import { useSessionSync } from '../../features/session/sessionSync'
 
 const Home = React.lazy(() => import('../Home/Home'))
 const Signup = React.lazy(() => import('../../features/auth/Signup/Signup'))
@@ -39,7 +37,6 @@ const ProtectedRoute = React.lazy(() => import('../../routing/ProtectedRoute'))
 
 function App() {
 	const dispatch = useDispatch()
-	const [triggerGetCsrfToken] = useLazyGetCsrfTokenQuery()
 
 	// The CSRF token store is deliberately in-memory only, never persisted
 	// (see csrfSlice.js) — a hard page refresh wipes it even though a
@@ -47,56 +44,54 @@ function App() {
 	// exist. Without this, the first CSRF-protected mutation after a
 	// refresh would fail with csrf_invalid despite the user still being
 	// logged in (an anonymous visitor's first mutation needs a token too,
-	// same fetch covers both cases).
+	// same fetch covers both cases). Non-fatal if it fails: login and
+	// signup refresh again before submitting.
 	useEffect(() => {
-		refreshCsrfToken(dispatch, triggerGetCsrfToken)
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [])
+		refreshCsrfToken(dispatch).catch((error) => {
+			console.error('Failed to fetch a CSRF token on startup:', error)
+		})
+	}, [dispatch])
 
-	// App-bootstrap auth revalidation (PR 3). Deliberately placed here,
-	// not in NavBar — this is an app-mount concern like the CSRF fetch
-	// above, not something that should live wherever a component happens
-	// to read auth state from. Required once PR 3 removes the
-	// Authorization: Bearer header: a persisted auth.user pair
-	// (redux-persist, see app/store.js) is no longer sufficient evidence
-	// of being authenticated — only a live Rails session is. Runs
-	// unconditionally (no `skip`) so a stale persisted "logged in" state
-	// with no real session behind it (e.g. a pre-PR-2 bearer-only login
-	// that never established one) gets caught here, instead of silently
-	// 401ing on the user's next mutation.
-	//
-	// This same query (no args, so the same cache entry) is read again by
-	// ProtectedRoute and NavBar to expose the not-yet-determined
-	// ("checking") auth status to route guards/nav (PR 4) — calling the
-	// hook there doesn't fire a second request, it just subscribes to the
-	// pending/settled state of the fetch this call already triggers.
-	const { data: userData, isSuccess, isError, error } = useGetUserQuery()
+	// Cross-tab session notifications (features/session/sessionSync.js).
+	useSessionSync()
 
-	useEffect(() => {
-		if (isSuccess && userData) {
-			// Reconciles with the server's authoritative response — covers
-			// both "confirms persisted state is still valid" and restoring
-			// state after a hard refresh, since only the `auth` slice (not
-			// the RTK Query cache) survives via redux-persist.
-			dispatch(setCredentials({ user: userData }))
-		} else if (isError && error?.status === 401) {
-			// No live session — any persisted auth.user is stale. Clear it
-			// so the UI reflects reality instead of a "logged in" state
-			// that can't actually perform any mutation.
-			dispatch(logoutUser())
-		}
-		// This must act once on this one app-load /me result, not re-fire
-		// against that same (by then stale) result later — Login.jsx,
-		// Signup.jsx, and NavBar's logout handler all set credentials
-		// directly from their own authoritative response, independent of
-		// this check.
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [isSuccess, isError, error, userData])
+	// App-bootstrap account check (PR 3, FE-1). A persisted auth.user is
+	// not evidence of being authenticated — only a live Rails session is —
+	// so this runs unconditionally. Its result is applied by the session
+	// base query (apiSlice.js), the single writer of the account: success
+	// replaces the stored account, a 401 ends a persisted session or marks
+	// an anonymous visitor, anything else leaves the account unconfirmed.
+	// ProtectedRoute, NavBar and AuthGate read this same cache entry's
+	// pending state as "checking"; calling the hook there fires no second
+	// request.
+	useGetUserQuery()
+
+	// /me failed for a reason other than "not logged in" (server error,
+	// network). Whether there is a session is unknown — a tab reconciling
+	// after another tab's change has already cleared its account, so this
+	// can't depend on one being stored. Nothing editorial is enabled
+	// meanwhile (§3.2 item 5); say so and offer a retry rather than looking
+	// silently logged out. Distinct from a confirmed logout (/me 401).
+	const accountStatus = useSelector(selectAccountStatus)
+	const showAccountUnconfirmed = accountStatus === 'unconfirmed'
 
 	return (
 		<AuthGateProvider>
 			<div className={Styles.App}>
 				<NavBar />
+				{showAccountUnconfirmed && (
+					<div className="mx-auto max-w-wide px-5 pt-4 md:px-8 lg:px-12">
+						<ErrorState
+							title="We couldn’t load your account details"
+							description="Some account features are unavailable until they load."
+							action={
+								<Button variant="outline" size="sm" onClick={() => dispatch(hydrateAccount())}>
+									Try again
+								</Button>
+							}
+						/>
+					</div>
+				)}
 				{/* id="main" is the new Navbar's skip-link target (PR4); tabIndex
 				    makes a non-interactive landmark focusable so the skip link
 				    actually moves keyboard focus, not just scroll position. */}

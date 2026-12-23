@@ -11,7 +11,7 @@ import { escapeRegExp } from '../../../util/escapeRegExp'
 import { selectCurrentUser } from '../../auth/authSlice'
 import CocktailCard from '../CocktailCard/CocktailCard'
 import CocktailForm from '../CocktailForm/CocktailForm'
-import { selectAllCocktails, useGetCocktailsQuery } from '../cocktailsSlice'
+import { selectPublishedCocktails, useGetCocktailsQuery } from '../cocktailsSlice'
 
 // Ported from Design/drinked-in-ui-redesign/components/cocktails/cocktails-browser.tsx
 // (ai/v1-redesign-plan.md PR6), restyled onto the V1 design system. File
@@ -63,7 +63,9 @@ const gridClass =
 
 const CocktailsContainer = () => {
 	const { isLoading, isUninitialized, isError, error, refetch } = useGetCocktailsQuery()
-	const cocktailsEntities = useSelector(selectAllCocktails)
+	// Public index and search: published cocktails only, for editors too
+	// (§3.2). Ordering is unchanged.
+	const cocktailsEntities = useSelector(selectPublishedCocktails)
 	const user = useSelector(selectCurrentUser)
 	const isBartender = user?.bartender ?? false
 

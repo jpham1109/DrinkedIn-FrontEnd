@@ -1,8 +1,9 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useDispatch, useSelector } from 'react-redux'
 import { useAuthGate } from '../../components/design-system/AuthGate'
 import { deleteUserFollowed, selectCurrentUser, selectUsersFollowedByCurrentUser } from '../auth/authSlice'
 import { useAddNewFollowMutation, useDeleteFollowMutation } from '../follows/followsSlice'
+import { isStaleSessionError, useSessionGuard } from '../session/sessionSlice'
 
 // Extracted from the original CocktailDetail.jsx's handleFollow/handleFollowClick
 // (util/user/AddUserFollow.js, ai/v1-redesign-plan.md PR7) — same mutations,
@@ -37,15 +38,24 @@ export function useFollowBartender(bartender) {
 		[followedUsers, bartenderId]
 	)
 	const [followRecord, setFollowRecord] = useState(initialFollow)
+	// Follow the stored account (FE-1), as useLikeCocktail does: never keep
+	// showing the previous account's follow after a session change.
+	useEffect(() => {
+		setFollowRecord(initialFollow)
+	}, [initialFollow])
+	const beginGuard = useSessionGuard()
 
 	const toggle = useCallback(() => {
 		requireAuth({ kind: 'follow', subject: subjectName }, async () => {
+			const isCurrent = beginGuard()
 			if (followRecord) {
 				try {
 					await deleteFollow(followRecord.id).unwrap()
+					if (!isCurrent()) return
 					setFollowRecord(null)
 					dispatch(deleteUserFollowed(followRecord.id))
 				} catch (requestError) {
+					if (!isCurrent() || isStaleSessionError(requestError)) return
 					console.error('Failed to unfollow:', requestError)
 				}
 			} else {
@@ -65,13 +75,15 @@ export function useFollowBartender(bartender) {
 						follower_id: currentUser.id,
 						followee_id: bartenderId,
 					}).unwrap()
+					if (!isCurrent()) return
 					setFollowRecord(newFollow)
 				} catch (requestError) {
+					if (!isCurrent() || isStaleSessionError(requestError)) return
 					console.error('Failed to follow:', requestError)
 				}
 			}
 		})
-	}, [addNewFollow, bartenderId, currentUser?.id, deleteFollow, dispatch, followRecord, requireAuth, subjectName])
+	}, [addNewFollow, beginGuard, bartenderId, currentUser?.id, deleteFollow, dispatch, followRecord, requireAuth, subjectName])
 
 	return {
 		following: Boolean(followRecord),

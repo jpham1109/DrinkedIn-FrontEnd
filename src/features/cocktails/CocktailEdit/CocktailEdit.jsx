@@ -5,7 +5,8 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { Error } from '../../../components/Error'
 import { cocktailFormOptions } from '../../../data/formOptions'
 import { updateUsersCocktail } from '../../auth/authSlice'
-import { selectCocktailById, useEditCocktailMutation } from '../cocktailsSlice'
+import { selectCocktailById, useEditCocktailMutation, useGetCocktailsQuery } from '../cocktailsSlice'
+import { isStaleSessionError, selectIsConfirmedEditor, useSessionGuard } from '../../session/sessionSlice'
 import appStyles from '../../../components/App/App.module.css'
 import styles from './CocktailEdit.module.css'
 import cocktailEditImage from '../../../images/edit.jpeg'
@@ -13,10 +14,21 @@ import cocktailEditImage from '../../../images/edit.jpeg'
 function CocktailEdit() {
 	const { id } = useParams()
 
-	// read the cocktail data from getCocktails query endpoint
-	const cocktail = useSelector((state) =>
+	// Own subscription (FE-1): index.js's startup prefetch doesn't survive
+	// a session reset.
+	useGetCocktailsQuery()
+	// read the cocktail data from getCocktails query endpoint. A draft's
+	// content is only ever shown to an account /me has confirmed as an
+	// editor in this session (FE-1 draft visibility); FE-2 adds the route
+	// guard itself.
+	const isConfirmedEditor = useSelector(selectIsConfirmedEditor)
+	const cachedCocktail = useSelector((state) =>
 		selectCocktailById(state, parseInt(id, 10))
 	)
+	const cocktail =
+		cachedCocktail && (cachedCocktail.published_at != null || isConfirmedEditor)
+			? cachedCocktail
+			: undefined
 	//  Mutation hook to edit cocktail data
 	const [editCocktail] = useEditCocktailMutation()
 
@@ -45,6 +57,7 @@ function CocktailEdit() {
 
 	const dispatch = useDispatch()
 	const navigate = useNavigate()
+	const beginGuard = useSessionGuard()
 
 	const handleEditCocktail = async (data, event) => {
 		event.preventDefault()
@@ -68,16 +81,16 @@ function CocktailEdit() {
 				updatedFields.append(`cocktail[${key}]`, value)
 			}
 		})
-		updatedFields.append('id', id)
-
+		const isCurrent = beginGuard()
 		try {
-			await editCocktail(updatedFields)
-				.unwrap()
-				.then((updatedCocktail) => {
-					dispatch(updateUsersCocktail(updatedCocktail))
-					navigate(`/cocktails/${updatedCocktail.id}`)
-				})
+			const updatedCocktail = await editCocktail({ id, body: updatedFields }).unwrap()
+			// A session change since submitting: this response belongs to
+			// the previous session and must not touch the current account.
+			if (!isCurrent()) return
+			dispatch(updateUsersCocktail(updatedCocktail))
+			navigate(`/cocktails/${updatedCocktail.id}`)
 		} catch (requestError) {
+			if (!isCurrent() || isStaleSessionError(requestError)) return
 			console.error('Failed to update cocktail:', requestError)
 			requestError && setEditCocktailError('Failed to update cocktail')
 		}

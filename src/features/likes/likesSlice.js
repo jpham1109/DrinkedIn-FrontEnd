@@ -1,5 +1,10 @@
 import { apiSlice } from '../api/apiSlice'
+import { COCKTAIL_LIST_TAG, cocktailTag } from '../cocktails/cocktailsSlice'
+import { unlessStale } from '../session/sessionSlice'
 
+// Liking changes the cocktail's likes_count, so both mutations refresh the
+// list and the liked cocktail's own detail entry: exactly one /cocktails
+// refetch each (RTK collects every matching query once per invalidation).
 export const likesApi = apiSlice.injectEndpoints({
 	endpoints: (builder) => ({
 		addNewLike: builder.mutation({
@@ -8,17 +13,22 @@ export const likesApi = apiSlice.injectEndpoints({
 				method: 'POST',
 				body,
 			}),
-			invalidatesTags: ['Like', 'Cocktail'],
+			invalidatesTags: unlessStale((result, error, arg) => [
+				COCKTAIL_LIST_TAG,
+				cocktailTag(arg?.liked_cocktail_id),
+			]),
 		}),
+		// ({ id, cocktailId }): DELETE /likes/:id returns 204 with no body,
+		// so the liked cocktail's id has to come from the caller.
 		deleteLike: builder.mutation({
-			query: (id) => ({
+			query: ({ id }) => ({
 				url: `/likes/${id}`,
 				method: 'DELETE',
 			}),
-			invalidatesTags: (result, error, arg) => [
-				{ type: 'Like', id: arg.id },
-				{ type: 'Cocktail', id: arg.liked_cocktail_id },
-			],
+			invalidatesTags: unlessStale((result, error, arg) => [
+				COCKTAIL_LIST_TAG,
+				cocktailTag(arg?.cocktailId),
+			]),
 		}),
 	}),
 })

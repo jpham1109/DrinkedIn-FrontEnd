@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react'
+import React, { useCallback, useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useDispatch } from 'react-redux'
 import { Link, useNavigate } from 'react-router-dom'
@@ -6,8 +6,9 @@ import { Button } from '../../../components/design-system/Button'
 import { Input } from '../../../components/design-system/Field'
 import { ErrorState } from '../../../components/design-system/States'
 import { registerOptions as loginOptions } from '../../../data/formOptions'
-import { setCredentials, useLoginUserMutation } from '../authSlice'
-import { refreshCsrfToken, useLazyGetCsrfTokenQuery } from '../../csrf/csrfSlice'
+import { beginSession, hydrateAccount } from '../../api/apiSlice'
+import { useLoginUserMutation } from '../authSlice'
+import { refreshCsrfToken } from '../../csrf/csrfSlice'
 import { debounce } from '../../../util/debounce'
 import { extractErrorMessage } from '../../../util/extractApiError'
 
@@ -25,7 +26,6 @@ import { extractErrorMessage } from '../../../util/extractApiError'
 // break the skip link's anchor jump.
 const Login = () => {
 	const [loginUser, { isLoading }] = useLoginUserMutation()
-	const [triggerGetCsrfToken] = useLazyGetCsrfTokenQuery()
 	const {
 		register,
 		handleSubmit,
@@ -58,27 +58,67 @@ const Login = () => {
 	// used for THIS submission actually matches the session's current
 	// secret, regardless of how stale the one already in memory might be.
 
+	// Guards against overlapping submissions (the button is only disabled
+	// while the login request itself is pending, not during the CSRF
+	// refresh before it or the hydration after it).
+	const submittingRef = useRef(false)
+
 	const handleLogin = async (data, e) => {
 		e.preventDefault()
+		if (submittingRef.current) return
+		submittingRef.current = true
 
 		try {
-			await refreshCsrfToken(dispatch, triggerGetCsrfToken)
+			// Authentication. Only a failure HERE is a login failure: the
+			// form shows it, and a rejected login (401) is a credentials
+			// error, never treated as the expiry of an existing session
+			// (loginUser is exempt from the session base query's 401 rule).
+			let response
+			try {
+				await refreshCsrfToken(dispatch)
+				response = await loginUser(data).unwrap()
+			} catch (requestError) {
+				console.error('Failed to log in:', requestError)
+				setLoginError(extractErrorMessage(requestError))
+				return
+			}
 
-			await loginUser(data)
-				.unwrap()
-				.then(async (response) => {
-					// save user to store (no jwt — removed from the response in PR 5)
-					dispatch(setCredentials({ user: response.user }))
-					// Login calls reset_session server-side, rotating the
-					// session's CSRF secret — the pre-login token is now
-					// invalid. Refresh before navigating so the next
-					// mutation (e.g. from the cocktails page) has a valid one.
-					await refreshCsrfToken(dispatch, triggerGetCsrfToken)
-					navigate('/cocktails')
-				})
-		} catch (requestError) {
-			console.error('Failed to log in:', requestError)
-			setLoginError(extractErrorMessage(requestError))
+			// Authenticated. Login calls reset_session server-side, so the
+			// pre-login CSRF token is invalid. Refresh FIRST, before the reset
+			// below makes every mounted query refetch: see beginSession for
+			// why a concurrent response could otherwise erase the new secret.
+			// A failure here is not a login failure (the user IS logged in):
+			// log it; the next protected request gets the usual csrf_invalid
+			// handling.
+			try {
+				await refreshCsrfToken(dispatch)
+			} catch (refreshError) {
+				console.error('Post-login CSRF refresh failed:', refreshError)
+			}
+
+			// Start the new session: the login response is a provisional
+			// account (it omits an editor's drafts; nothing editorial is
+			// enabled from it), the API cache is reset so nothing from the
+			// previous session survives, and other tabs are told to reconcile.
+			dispatch(beginSession({ user: response.user, broadcast: true }))
+
+			// The authoritative account: a fresh GET /me replaces the
+			// provisional one (decisions.md #38 item 10).
+			const outcome = await dispatch(hydrateAccount())
+
+			if (outcome === 'anonymous') {
+				// The session was gone by the time /me ran (e.g. logged out
+				// from another tab in between): the /me 401 already ended it.
+				setLoginError('Your session ended before it could start. Please log in again.')
+				return
+			}
+			// 'unconfirmed': logged in, but the account details didn't load.
+			// App shows a notice with a retry; nothing editorial is enabled
+			// meanwhile. 'superseded': another tab changed the session and
+			// this tab is reconciling with it.
+			navigate('/cocktails')
+		} finally {
+			submittingRef.current = false
 		}
 	}
 

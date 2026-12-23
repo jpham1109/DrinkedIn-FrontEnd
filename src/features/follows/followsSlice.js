@@ -1,4 +1,5 @@
 import { apiSlice } from '../api/apiSlice'
+import { unlessStale } from '../session/sessionSlice'
 
 export const followsApi = apiSlice.injectEndpoints({
 	endpoints: (builder) => ({
@@ -8,7 +9,7 @@ export const followsApi = apiSlice.injectEndpoints({
 				method: 'POST',
 				body,
 			}),
-			invalidatesTags: ['Follow', 'User'],
+			invalidatesTags: unlessStale(['Follow', 'User']),
 		}),
 		// Neither mutation's 'Follow' tag currently does anything: no query in
 		// this app provides a 'Follow' tag (there's no getFollows-style list
@@ -18,7 +19,7 @@ export const followsApi = apiSlice.injectEndpoints({
 				url: `/follows/${id}`,
 				method: 'DELETE',
 			}),
-			invalidatesTags: ['User'],
+			invalidatesTags: unlessStale(['User']),
 		}),
 	}),
 })

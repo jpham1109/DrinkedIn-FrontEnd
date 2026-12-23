@@ -13,14 +13,11 @@ export const categoriesApi = apiSlice.injectEndpoints({
 			transformResponse: (res) => {
 				return categoriesAdapter.setAll(initialState, res)
 			},
-			providesTags: (result = [], error, arg) => [
-				'Category',
-				result?.ids
-					? [
-							...result.ids.map(({ id }) => ({ type: 'Category', id })),
-							{ type: 'Category', id: 'LIST' },
-					  ]
-					: [{ type: 'Category', id: 'LIST' }],
+			// Flat tags (the previous nested array registered a tag with an
+			// undefined type, and destructured ids from plain numbers).
+			providesTags: (result) => [
+				{ type: 'Category', id: 'LIST' },
+				...(result?.ids ?? []).map((id) => ({ type: 'Category', id })),
 			],
 		}),
 	}),

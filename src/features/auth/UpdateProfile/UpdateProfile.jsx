@@ -6,6 +6,7 @@ import { Input } from '../../../components/design-system/Field'
 import { ErrorState } from '../../../components/design-system/States'
 import { registerOptions as profileOptions } from '../../../data/formOptions'
 import { updateUserProfile, useUpdateUserMutation } from '../authSlice'
+import { isStaleSessionError, useSessionGuard } from '../../session/sessionSlice'
 
 // Restyled onto the V1 design system (ai/v1-redesign-plan.md PR8) — same
 // mutation (useUpdateUserMutation), same FormData construction, same
@@ -44,6 +45,7 @@ const UpdateProfile = ({ currentUser, onDone }) => {
 	const [updateProfileError, setUpdateProfileError] = useState(null)
 
 	const dispatch = useDispatch()
+	const beginGuard = useSessionGuard()
 
 	const handleUpdateProfile = async (data, e) => {
 		e.preventDefault()
@@ -60,14 +62,18 @@ const UpdateProfile = ({ currentUser, onDone }) => {
 			}
 		})
 
+		const isCurrent = beginGuard()
 		try {
-			await updateUser(updatedFields)
-				.unwrap()
-				.then((updatedUser) => {
-					dispatch(updateUserProfile(updatedUser))
-					onDone()
-				})
+			const updatedUser = await updateUser(updatedFields).unwrap()
+			// A session change since submitting (e.g. a slow avatar upload
+			// that finishes after a logout and login as someone else): the
+			// previous account's response must never merge into the current
+			// one.
+			if (!isCurrent()) return
+			dispatch(updateUserProfile(updatedUser))
+			onDone()
 		} catch (requestError) {
+			if (!isCurrent() || isStaleSessionError(requestError)) return
 			console.error('Failed to update profile:', requestError)
 			requestError &&
 				setUpdateProfileError(`Failed to update profile: ${requestError} `)

@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useDispatch } from 'react-redux'
 import { Link, useNavigate } from 'react-router-dom'
@@ -7,8 +7,10 @@ import { Input } from '../../../components/design-system/Field'
 import { ErrorState } from '../../../components/design-system/States'
 import { registerOptions } from '../../../data/formOptions'
 import { debounce } from '../../../util/debounce'
-import { setCredentials, useSignupUserMutation } from '../authSlice'
-import { refreshCsrfToken, setCsrfToken, useLazyGetCsrfTokenQuery } from '../../csrf/csrfSlice'
+import { beginSession, hydrateAccount } from '../../api/apiSlice'
+import { useSignupUserMutation } from '../authSlice'
+import { refreshCsrfToken, setCsrfToken } from '../../csrf/csrfSlice'
+import { useSessionGuard } from '../../session/sessionSlice'
 import { extractApiErrors } from '../../../util/extractApiError'
 
 // Ported from Design/drinked-in-ui-redesign/components/auth/auth-form.tsx (mode:
@@ -42,7 +44,6 @@ import { extractApiErrors } from '../../../util/extractApiError'
 // break the skip link's anchor jump.
 function Signup() {
 	const [signupUser, { isLoading }] = useSignupUserMutation()
-	const [triggerGetCsrfToken] = useLazyGetCsrfTokenQuery()
 	const {
 		register,
 		handleSubmit,
@@ -94,47 +95,33 @@ function Signup() {
 	// used for THIS submission actually matches the session's current
 	// secret, regardless of how stale the one already in memory might be.
 
+	const beginGuard = useSessionGuard()
+	// Guards against overlapping submissions across the whole flow,
+	// including the CSRF refresh before the request and the recovery and
+	// hydration after it (a second POST would report "username taken" to a
+	// user who just registered).
+	const submittingRef = useRef(false)
+
 	const handleSignup = async (data, e) => {
 		e.preventDefault()
-
+		if (submittingRef.current) return
+		submittingRef.current = true
 		try {
-			await refreshCsrfToken(dispatch, triggerGetCsrfToken)
+			await runSignup(data)
+		} finally {
+			submittingRef.current = false
+		}
+	}
 
-			await signupUser(data)
-				.unwrap()
-				.then(async (response) => {
-					// save user to store (no jwt — removed from the response in PR 5)
-					dispatch(setCredentials({ user: response.user }))
-					// Signup calls reset_session server-side too, rotating the
-					// session's CSRF secret — refresh before navigating. Signup
-					// has *already* succeeded by this point (response received,
-					// credentials just dispatched above), so a failure in this
-					// best-effort refresh must never be treated as a signup
-					// failure (the outer catch below) — that would incorrectly
-					// tell a successfully-registered user their account wasn't
-					// created. One immediate retry covers the realistic
-					// transient case (a one-off blip on a GET right after a
-					// successful POST); if that also fails, explicitly clear the
-					// now-stale pre-signup token rather than leave a
-					// confidently-wrong value in memory — the next protected
-					// request will simply go out without one and get the same
-					// csrf_invalid handling any other CSRF failure already gets,
-					// rather than silently appearing to have a valid token it
-					// doesn't. Either way, signup itself always completes and
-					// always navigates.
-					try {
-						await refreshCsrfToken(dispatch, triggerGetCsrfToken)
-					} catch (firstRefreshError) {
-						console.error('Post-signup CSRF refresh failed, retrying once:', firstRefreshError)
-						try {
-							await refreshCsrfToken(dispatch, triggerGetCsrfToken)
-						} catch (secondRefreshError) {
-							console.error('Post-signup CSRF refresh retry also failed:', secondRefreshError)
-							dispatch(setCsrfToken(null))
-						}
-					}
-					navigate('/cocktails')
-				})
+	const runSignup = async (data) => {
+		// Registration. Only a failure in THIS try is a signup failure (the
+		// catch below); everything after a successful response is handled
+		// separately so a registered user is never told their account
+		// wasn't created.
+		let response
+		try {
+			await refreshCsrfToken(dispatch)
+			response = await signupUser(data).unwrap()
 		} catch (requestError) {
 			console.error('Failed to sign up:', requestError)
 			const apiErrors = extractApiErrors(requestError)
@@ -156,7 +143,52 @@ function Signup() {
 				email: emailMessage ?? null,
 				generic: genericMessage,
 			})
+			return
 		}
+
+		// Signup calls reset_session server-side too, rotating the
+		// session's CSRF secret — refresh. Signup has *already* succeeded
+		// by this point, so a failure in this best-effort refresh must
+		// never be treated as a signup failure — that would incorrectly
+		// tell a successfully-registered user their account wasn't
+		// created. One immediate retry covers the realistic transient case
+		// (a one-off blip on a GET right after a successful POST); if that
+		// also fails, explicitly clear the now-stale pre-signup token
+		// rather than leave a confidently-wrong value in memory — the next
+		// protected request will simply go out without one and get the
+		// same csrf_invalid handling any other CSRF failure already gets.
+		//
+		// Runs BEFORE the session reset below, for the same reason as
+		// login: see beginSession (apiSlice.js).
+		const isCurrent = beginGuard()
+		try {
+			await refreshCsrfToken(dispatch)
+		} catch (firstRefreshError) {
+			console.error('Post-signup CSRF refresh failed, retrying once:', firstRefreshError)
+			try {
+				await refreshCsrfToken(dispatch)
+			} catch (secondRefreshError) {
+				console.error('Post-signup CSRF refresh retry also failed:', secondRefreshError)
+				// Only if no later transition has fetched a valid token since.
+				if (isCurrent()) dispatch(setCsrfToken(null))
+			}
+		}
+
+		// Registered and logged in. Start the new session: the signup
+		// response is a provisional account, the API cache is reset, and
+		// other tabs are told to reconcile.
+		dispatch(beginSession({ user: response.user, broadcast: true }))
+
+		// The authoritative account: a fresh GET /me replaces the
+		// provisional one (decisions.md #38 item 10). A failure here is not
+		// a registration failure either: the account exists and the user
+		// is logged in. 'unconfirmed' shows App's retry notice; nothing
+		// editorial is enabled meanwhile (public signup can't grant editor
+		// anyway).
+		await dispatch(hydrateAccount())
+
+		// Either way, signup itself always completes and always navigates.
+		navigate('/cocktails')
 	}
 
 	// clear signup error only if there is an error
