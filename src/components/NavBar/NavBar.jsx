@@ -12,7 +12,11 @@ import {
 	useLogoutSessionMutation,
 } from '../../features/auth/authSlice'
 import { refreshCsrfToken } from '../../features/csrf/csrfSlice'
-import { selectAccountStatus, selectSessionEpoch } from '../../features/session/sessionSlice'
+import {
+	selectAccountStatus,
+	selectSessionEpoch,
+	useSessionGuard,
+} from '../../features/session/sessionSlice'
 import { revalidateSession } from '../../features/session/sessionSync'
 import { extractApiErrors, extractErrorMessage } from '../../util/extractApiError'
 
@@ -44,6 +48,7 @@ const NavBar = () => {
 	// not state — this must be readable synchronously on the very next
 	// call, not after a re-render.
 	const loggingOutRef = useRef(false)
+	const beginGuard = useSessionGuard()
 
 	// Only called once the server side is actually confirmed ended (a
 	// successful DELETE /logout, or a fresh /me 401 — see handleLogOut).
@@ -84,29 +89,54 @@ const NavBar = () => {
 	// a fresh token is the only thing that can fix this specific cause).
 	// Resolves on confirmed success; rethrows the last real error
 	// otherwise, for the caller to decide what "not confirmed" means.
-	const attemptServerLogout = useCallback(async () => {
-		try {
-			await logoutSession().unwrap()
-			return
-		} catch (error) {
-			if (!extractApiErrors(error)?.some((e) => e.code === 'csrf_invalid')) {
-				throw error
+	//
+	// isCurrent: the retry is only for the session this logout was started
+	// for. The cookie is shared, so if any authentication transition has
+	// happened since (a login in another tab, a session expiry), a retried
+	// DELETE /logout would end the NEWER session: give up instead (the
+	// caller treats it as superseded).
+	const attemptServerLogout = useCallback(
+		async (isCurrent) => {
+			try {
+				await logoutSession().unwrap()
+				return
+			} catch (error) {
+				if (!isCurrent() || !extractApiErrors(error)?.some((e) => e.code === 'csrf_invalid')) {
+					throw error
+				}
+				await refreshCsrfToken(dispatch)
+				if (!isCurrent()) throw error
+				await logoutSession().unwrap()
 			}
-			await refreshCsrfToken(dispatch)
-			await logoutSession().unwrap()
-		}
-	}, [dispatch, logoutSession])
+		},
+		[dispatch, logoutSession]
+	)
+
+	// This logout was overtaken by another authentication transition before
+	// the server confirmed it. The tab already follows the newer session
+	// (whatever changed the epoch is reconciling it), so this attempt
+	// neither ends that session nor reports a failure about the old one.
+	// Only a session already confirmed ended needs the usual redirect.
+	const settleSupersededLogout = useCallback(() => {
+		const state = store.getState()
+		if (!selectCurrentUser(state) && selectAccountStatus(state) === 'anonymous') navigate('/login')
+	}, [navigate, store])
 
 	const handleLogOut = useCallback(async () => {
 		if (loggingOutRef.current) return
 		loggingOutRef.current = true
 		setLogoutError(null)
 		const epochAtStart = selectSessionEpoch(store.getState())
+		const isCurrent = beginGuard()
 
 		try {
-			await attemptServerLogout()
+			await attemptServerLogout(isCurrent)
 			finishAsLoggedOut(epochAtStart)
 		} catch (lastError) {
+			if (!isCurrent()) {
+				settleSupersededLogout()
+				return
+			}
 			// Our own attempt(s) didn't confirm success. Before showing an
 			// error, check whether the session is actually already dead for
 			// an unrelated reason (e.g. it had already expired, or another
@@ -131,9 +161,18 @@ const NavBar = () => {
 			} catch (error) {
 				meError = error
 			}
-			if (!selectCurrentUser(store.getState()) || meError?.status === 401) {
+			//
+			// Only a server-confirmed absence of a session counts: a /me 401,
+			// which the session base query turns into an 'anonymous' account.
+			// A missing account alone does not — it is also what a tab looks
+			// like while it re-checks the session after another tab's change
+			// ('hydrating'), or after that check failed ('unconfirmed').
+			if (selectAccountStatus(store.getState()) === 'anonymous' || meError?.status === 401) {
 				// No live session after all — already logged out server-side.
 				finishAsLoggedOut(epochAtStart)
+			} else if (!isCurrent()) {
+				// Another transition overtook the check (its /me was obsolete).
+				settleSupersededLogout()
 			} else {
 				// /me still succeeds (or couldn't be checked) — a session may
 				// genuinely still be live. Do not represent logout as
@@ -144,7 +183,7 @@ const NavBar = () => {
 		} finally {
 			loggingOutRef.current = false
 		}
-	}, [attemptServerLogout, dispatch, finishAsLoggedOut, store])
+	}, [attemptServerLogout, beginGuard, dispatch, finishAsLoggedOut, settleSupersededLogout, store])
 
 	return (
 		<>

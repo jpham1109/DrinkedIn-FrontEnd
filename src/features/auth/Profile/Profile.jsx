@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import { useDispatch, useSelector } from 'react-redux'
 import { Heart, Pencil, Trash2, UserRound, Users, Wine } from 'lucide-react'
 import { Button, ButtonLink } from '../../../components/design-system/Button'
@@ -14,7 +14,7 @@ import {
 	useDeleteCocktailMutation,
 	useGetCocktailsQuery,
 } from '../../cocktails/cocktailsSlice'
-import { isStaleSessionError, useSessionGuard } from '../../session/sessionSlice'
+import { isStaleSessionError, selectIsConfirmedEditor, useSessionGuard } from '../../session/sessionSlice'
 import { useDeleteFollowMutation } from '../../follows/followsSlice'
 import { Error } from '../../../components/Error'
 import ProfileInfo from '../ProfileInfo/ProfileInfo'
@@ -79,8 +79,12 @@ function PersonRow({ person, action }) {
 // confirm dialog has to come from the fully-populated cocktailsSlice
 // cache (same selectCocktailById CocktailCard itself already uses), not
 // from the thin currentUser.cocktails array entry directly.
+//
+// A draft, from the card to its Edit/Delete actions and their labels,
+// exists only for an account GET /me has confirmed as an editor (FE-1),
+// the same rule CocktailCard applies (selectVisibleCreation below).
 function CreationRow({ cocktailId, onDelete }) {
-	const cocktail = useSelector((state) => selectCocktailById(state, cocktailId))
+	const cocktail = useSelector((state) => selectVisibleCreation(state, cocktailId))
 	if (!cocktail) return null
 
 	return (
@@ -98,6 +102,16 @@ function CreationRow({ cocktailId, onDelete }) {
 			</div>
 		</li>
 	)
+}
+
+// A creation the viewer may see: published, or a draft for a confirmed
+// editor. Undefined otherwise (including while the account is checking,
+// unconfirmed, or after editor rights were lost).
+function selectVisibleCreation(state, cocktailId) {
+	const cocktail = selectCocktailById(state, cocktailId)
+	if (!cocktail) return undefined
+	if (cocktail.published_at == null && !selectIsConfirmedEditor(state)) return undefined
+	return cocktail
 }
 
 function PeopleList({ children }) {
@@ -168,9 +182,16 @@ const Profile = () => {
 	// row would show every row's FollowButton as pending simultaneously.
 	const [pendingFollowId, setPendingFollowId] = useState(null)
 
+	// The delete dialog names its cocktail, so it follows the same draft
+	// rule as CreationRow: it can't open on, or stay open over, a creation
+	// the viewer may no longer see.
 	const confirmCocktail = useSelector((state) =>
-		confirm?.kind === 'delete' ? selectCocktailById(state, confirm.id) : undefined
+		confirm?.kind === 'delete' ? selectVisibleCreation(state, confirm.id) : undefined
 	)
+	const confirmTargetHidden = confirm?.kind === 'delete' && !confirmCocktail
+	useEffect(() => {
+		if (confirmTargetHidden && !confirming) setConfirm(null)
+	}, [confirmTargetHidden, confirming])
 
 	const handleUnfollow = useCallback(
 		async (followedId) => {
@@ -191,7 +212,7 @@ const Profile = () => {
 	)
 
 	const runConfirm = useCallback(async () => {
-		if (!confirm) return
+		if (!confirm || confirmTargetHidden) return
 		setConfirming(true)
 		const isCurrent = beginGuard()
 		try {
@@ -220,7 +241,7 @@ const Profile = () => {
 		} finally {
 			setConfirming(false)
 		}
-	}, [beginGuard, confirm, confirmCocktail, deleteCocktail, deleteFollow, dispatch])
+	}, [beginGuard, confirm, confirmCocktail, confirmTargetHidden, deleteCocktail, deleteFollow, dispatch])
 
 	const creationsTab = {
 		id: 'creations',
@@ -398,7 +419,7 @@ const Profile = () => {
 			</p>
 
 			<Overlay
-				open={confirm !== null}
+				open={confirm !== null && !confirmTargetHidden}
 				onClose={() => !confirming && setConfirm(null)}
 				title={confirmCopy.title}
 				description={confirmCopy.description}

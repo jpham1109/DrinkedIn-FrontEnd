@@ -21,6 +21,7 @@ import Login from '../auth/Login/Login'
 import Signup from '../auth/Signup/Signup'
 import NavBar from '../../components/NavBar/NavBar'
 import CocktailCard from '../cocktails/CocktailCard/CocktailCard'
+import Profile from '../auth/Profile/Profile'
 
 // FE-1 session-transition and race tests (ai/editorial-controls-plan.md
 // §3.2 items 1-6, FE-1 acceptance). Every race is made deterministic with
@@ -759,6 +760,210 @@ describe('expiry and logout', () => {
 		expect(await screen.findByText('Login page')).toBeInTheDocument()
 		expect(store.getState().auth.user).toBeNull()
 		expect(screen.queryByText(/couldn.t log you out/i)).not.toBeInTheDocument()
+	})
+})
+
+describe('logout safety (FE-1 review amendments)', () => {
+	const csrfInvalid = { status: 422, body: { errors: [{ code: 'csrf_invalid', message: 'CSRF token invalid.' }] } }
+	const flush = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
+
+	it('an obsolete logout is not retried after CSRF recovery: the newer session survives', async () => {
+		const csrfGate = deferred()
+		const fetchMock = mockFetch({
+			'GET /me': [ok(member)],
+			'DELETE /logout': [csrfInvalid, { status: 204, body: undefined }],
+			'GET /csrf_token': [{ ...csrf('fresh'), hold: csrfGate.promise }],
+		})
+		const { store } = createTestStore({ user: member })
+		renderNavBar(store)
+		await waitFor(() => expect(selectAccountStatus(store.getState())).toBe('confirmed'))
+
+		await userEvent.click(screen.getAllByRole('button', { name: /log out/i })[0])
+		await waitFor(() => expect(fetchMock.count('GET /csrf_token')).toBe(1))
+		// Another tab logs in while this tab recovers its CSRF token.
+		act(() => {
+			store.dispatch(beginSession({ user: editor }))
+		})
+		const signalBefore = signalValue()
+		await act(async () => {
+			csrfGate.resolve()
+		})
+		await waitFor(() => expect(store.getState().csrf.token).toBe('fresh'))
+		await flush()
+
+		expect(fetchMock.count('DELETE /logout')).toBe(1)
+		expect(selectAccountStatus(store.getState())).not.toBe('anonymous')
+		expect(store.getState().auth.user).not.toBeNull()
+		expect(screen.queryByText('Login page')).not.toBeInTheDocument()
+		expect(screen.queryByText(/couldn.t log you out/i)).not.toBeInTheDocument()
+		expect(signalValue()).toBe(signalBefore)
+	})
+
+	it('a current logout is still retried once after CSRF recovery', async () => {
+		const fetchMock = mockFetch({
+			'GET /me': [ok(member), unauthorized],
+			'DELETE /logout': [csrfInvalid, { status: 204, body: undefined }],
+			'GET /csrf_token': [csrf('fresh')],
+		})
+		const { store } = createTestStore({ user: member })
+		renderNavBar(store)
+		await waitFor(() => expect(selectAccountStatus(store.getState())).toBe('confirmed'))
+
+		await userEvent.click(screen.getAllByRole('button', { name: /log out/i })[0])
+
+		expect(await screen.findByText('Login page')).toBeInTheDocument()
+		expect(fetchMock.count('DELETE /logout')).toBe(2)
+		expect(selectAccountStatus(store.getState())).toBe('anonymous')
+	})
+
+	it('failed logout: an account cleared for re-checking (hydrating) is not a confirmed logout', async () => {
+		const fallbackGate = deferred()
+		const recheckGate = deferred()
+		mockFetch({
+			'GET /me': [ok(member), { ...ok(member), hold: fallbackGate.promise }, { ...ok(member), hold: recheckGate.promise }],
+			'DELETE /logout': [serverError],
+			'GET /csrf_token': [csrf('t')],
+		})
+		const { store } = createTestStore({ user: member })
+		renderNavBar(store)
+		await waitFor(() => expect(selectAccountStatus(store.getState())).toBe('confirmed'))
+
+		await userEvent.click(screen.getAllByRole('button', { name: /log out/i })[0])
+		await waitFor(() => expect(global.fetch.mock.calls.length).toBe(3)) // /me, DELETE, fallback /me
+		// Another tab's change: this tab clears its account and re-checks.
+		act(() => {
+			store.dispatch(beginSession({ user: null }))
+		})
+		await act(async () => {
+			fallbackGate.resolve()
+		})
+		await flush()
+
+		expect(store.getState().auth.user).toBeNull()
+		expect(selectAccountStatus(store.getState())).toBe('hydrating')
+		expect(screen.queryByText('Login page')).not.toBeInTheDocument()
+		expect(screen.queryByText(/couldn.t log you out/i)).not.toBeInTheDocument()
+		expect(signalValue()).toBeNull()
+
+		await act(async () => {
+			recheckGate.resolve()
+		})
+		await waitFor(() => expect(selectAccountStatus(store.getState())).toBe('confirmed'))
+		expect(store.getState().auth.user).toEqual(member)
+	})
+
+	it('failed logout: an account whose re-check failed (unconfirmed) is not a confirmed logout', async () => {
+		const fallbackGate = deferred()
+		mockFetch({
+			'GET /me': [ok(member), { ...ok(member), hold: fallbackGate.promise }, serverError],
+			'DELETE /logout': [serverError],
+			'GET /csrf_token': [csrf('t')],
+		})
+		const { store } = createTestStore({ user: member })
+		renderNavBar(store)
+		await waitFor(() => expect(selectAccountStatus(store.getState())).toBe('confirmed'))
+
+		await userEvent.click(screen.getAllByRole('button', { name: /log out/i })[0])
+		await waitFor(() => expect(global.fetch.mock.calls.length).toBe(3))
+		act(() => {
+			store.dispatch(beginSession({ user: null }))
+		})
+		await waitFor(() => expect(selectAccountStatus(store.getState())).toBe('unconfirmed'))
+		await act(async () => {
+			fallbackGate.resolve()
+		})
+		await flush()
+
+		expect(store.getState().auth.user).toBeNull()
+		expect(selectAccountStatus(store.getState())).toBe('unconfirmed')
+		expect(screen.queryByText('Login page')).not.toBeInTheDocument()
+		expect(signalValue()).toBeNull()
+	})
+})
+
+describe('profile draft creations (FE-1 review amendment)', () => {
+	beforeAll(() => {
+		if (!HTMLDialogElement.prototype.showModal) {
+			HTMLDialogElement.prototype.showModal = function showModal() {
+				this.open = true
+			}
+		}
+		if (!HTMLDialogElement.prototype.close) {
+			HTMLDialogElement.prototype.close = function close() {
+				this.open = false
+			}
+		}
+	})
+
+	const bartenderEditor = { ...editorFromMe, bartender: true }
+
+	function renderProfile(store) {
+		return render(
+			<Provider store={store}>
+				<MemoryRouter>
+					<AuthGateProvider>
+						<Profile />
+					</AuthGateProvider>
+				</MemoryRouter>
+			</Provider>
+		)
+	}
+
+	const hasLink = (href) =>
+		screen.queryAllByRole('link', { hidden: true }).some((link) => link.getAttribute('href') === href)
+	const draftRowVisible = () => ({
+		name: !!screen.queryByText('Secret Draft'),
+		deleteLabel: !!screen.queryByRole('button', { name: 'Delete Secret Draft', hidden: true }),
+		editLink: hasLink('/cocktails/90/edit'),
+	})
+	const hidden = { name: false, deleteLabel: false, editLink: false }
+
+	it('an unconfirmed editor account renders no part of a draft row; published rows keep their actions', async () => {
+		mockFetch({ 'GET /cocktails': [ok([PUBLISHED, DRAFT])], 'GET /me': [serverError] })
+		const { store } = createTestStore({ user: bartenderEditor })
+		await store.dispatch(authApi.endpoints.getUser.initiate())
+		expect(selectAccountStatus(store.getState())).toBe('unconfirmed')
+
+		renderProfile(store)
+		expect(await screen.findByRole('button', { name: 'Delete Published Sour', hidden: true })).toBeInTheDocument()
+		expect(hasLink('/cocktails/50/edit')).toBe(true)
+		expect(draftRowVisible()).toEqual(hidden)
+	})
+
+	it('a checking (hydrating) editor account renders no part of a draft row', async () => {
+		mockFetch({ 'GET /cocktails': [ok([PUBLISHED, DRAFT])] })
+		const { store } = createTestStore()
+		store.dispatch(beginSession({ user: bartenderEditor }))
+		expect(selectAccountStatus(store.getState())).toBe('hydrating')
+
+		renderProfile(store)
+		expect(await screen.findByRole('button', { name: 'Delete Published Sour', hidden: true })).toBeInTheDocument()
+		expect(draftRowVisible()).toEqual(hidden)
+	})
+
+	it('losing editor rights removes the draft row and closes its open delete dialog', async () => {
+		const fetchMock = mockFetch({
+			'GET /cocktails': [ok([PUBLISHED, DRAFT])],
+			'GET /me': [ok(bartenderEditor), ok({ ...bartenderEditor, editor: false })],
+		})
+		const { store } = createTestStore({ user: bartenderEditor })
+		await store.dispatch(authApi.endpoints.getUser.initiate())
+		expect(selectIsConfirmedEditor(store.getState())).toBe(true)
+
+		renderProfile(store)
+		await userEvent.click(await screen.findByRole('button', { name: 'Delete Secret Draft', hidden: true }))
+		// getByRole only finds a <dialog> whose open attribute is set.
+		expect(await screen.findByRole('dialog', { name: 'Delete Secret Draft?' })).toBeInTheDocument()
+
+		// /me now reports the same user without editor rights.
+		await act(async () => {
+			await store.dispatch(authApi.endpoints.getUser.initiate(undefined, { forceRefetch: true }))
+		})
+		await waitFor(() => expect(selectIsConfirmedEditor(store.getState())).toBe(false))
+		await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+		expect(draftRowVisible()).toEqual(hidden)
+		expect(screen.queryByText(/Secret Draft/)).not.toBeInTheDocument()
+		expect(fetchMock.count('DELETE /cocktails/90')).toBe(0)
 	})
 })
 
