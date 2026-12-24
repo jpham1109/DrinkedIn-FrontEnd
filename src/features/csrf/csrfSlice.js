@@ -18,9 +18,8 @@ export const csrfApi = apiSlice.injectEndpoints({
 })
 
 // In-memory CSRF token store (ai/auth-migration-plan.md PR 2 "CSRF token
-// lifecycle"). Deliberately a plain, non-persisted slice — NOT wrapped in
-// redux-persist like authSlice is (see app/store.js) — the token must
-// never end up in localStorage.
+// lifecycle"). Memory-only, like all application state (app/store.js) —
+// the token must never end up in browser storage.
 const csrfSlice = createSlice({
 	name: 'csrf',
 	initialState: { token: null },

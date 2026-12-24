@@ -23,8 +23,8 @@ jest.mock('react-router-dom', () => ({
 }))
 
 // A fresh store per test — real reducers/middleware shaped like
-// src/app/store.js, but deliberately *without* redux-persist: no
-// localStorage, no shared state between tests.
+// src/app/store.js (memory-only, like the app's): no shared state
+// between tests.
 function createTestStore() {
 	return configureStore({
 		reducer: {

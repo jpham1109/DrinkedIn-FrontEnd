@@ -55,15 +55,15 @@ function App() {
 	// Cross-tab session notifications (features/session/sessionSync.js).
 	useSessionSync()
 
-	// App-bootstrap account check (PR 3, FE-1). A persisted auth.user is
-	// not evidence of being authenticated — only a live Rails session is —
-	// so this runs unconditionally. Its result is applied by the session
-	// base query (apiSlice.js), the single writer of the account: success
-	// replaces the stored account, a 401 ends a persisted session or marks
-	// an anonymous visitor, anything else leaves the account unconfirmed.
-	// ProtectedRoute, NavBar and AuthGate read this same cache entry's
-	// pending state as "checking"; calling the hook there fires no second
-	// request.
+	// App-bootstrap account check (PR 3, FE-1, FE-1.1). The account is
+	// memory-only, so after a reload it is empty until this settles; only a
+	// live Rails session can restore it. Its result is applied by the
+	// session base query (apiSlice.js), the single writer of the account:
+	// success stores the account, a 401 marks an anonymous visitor, anything
+	// else leaves the account unconfirmed (the notice below). ProtectedRoute,
+	// NavBar and AuthGate derive checking/loggedIn/loggedOut/unavailable from
+	// the session's account status (selectAuthPresence); their own hooks on
+	// this cache entry fire no second request.
 	useGetUserQuery()
 
 	// /me failed for a reason other than "not logged in" (server error,

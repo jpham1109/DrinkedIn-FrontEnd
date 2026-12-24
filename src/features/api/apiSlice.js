@@ -138,8 +138,8 @@ function applyAccountResult(result, { dispatch, getState }) {
 	if (!result.error && result.data && typeof result.data === 'object' && result.data.id != null) {
 		const account = result.data
 		// Same id and the same effective role: nothing authorization-
-		// dependent changed. `=== true` so an account persisted before
-		// BE-1 (editor undefined) doesn't count as a role change.
+		// dependent changed. `=== true` so an account representation without
+		// the editor field (editor undefined) doesn't count as a role change.
 		const authorizationChanged =
 			Boolean(stored) &&
 			(stored.id !== account.id || (stored.editor === true) !== (account.editor === true))
@@ -158,8 +158,9 @@ function applyAccountResult(result, { dispatch, getState }) {
 	}
 
 	if (result.error?.status === 401) {
-		// With an account stored this is a confirmed expiry (or a persisted
-		// account with no session behind it): end it once. Without one, the
+		// With an account stored this is a confirmed expiry (or a provisional
+		// login/signup account whose session is already gone): end it once.
+		// Without one (e.g. every anonymous page load, FE-1.1), the
 		// visitor is simply anonymous: no reset, so an anonymous page load
 		// can't loop (§3.2 item 2).
 		if (stored) dispatch(endSession())

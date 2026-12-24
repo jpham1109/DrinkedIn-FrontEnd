@@ -3,12 +3,14 @@ import { useAuthGate } from '../../components/design-system/AuthGate'
 
 // Ported from Design/drinked-in-ui-redesign/components/home/join-and-footer.tsx's
 // JoinCta (ai/v1-redesign-plan.md PR9). v0 renders unless status is
-// exactly 'loggedIn'; the real app has a third status ('checking',
-// still waiting on useGetUserQuery — see AuthGate.jsx) that v0's own
-// prototype-only preview switch never has to account for. Checking
-// status === 'loggedOut' explicitly (not `!== 'loggedIn'`) so this
-// section stays hidden, not briefly flashing then disappearing, while
-// auth is still being determined on first load.
+// exactly 'loggedIn'; the real app also has 'checking' (GET /me not
+// settled) and 'unavailable' (/me failed: unknown, not logged out — see
+// AuthGate.jsx / selectAuthPresence), which v0's own prototype-only
+// preview switch never has to account for. Checking status ===
+// 'loggedOut' explicitly (not `!== 'loggedIn'`) so this section stays
+// hidden, not briefly flashing then disappearing, while auth is still
+// being determined, and never invites a possibly-logged-in visitor to
+// sign up.
 export function JoinCta() {
 	const { status } = useAuthGate()
 	if (status !== 'loggedOut') return null

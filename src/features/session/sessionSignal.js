@@ -1,5 +1,7 @@
 // Cross-tab session notification (founder decision 2026-12-20, replacing
-// the persist:root listener in ai/editorial-controls-plan.md §3.2 item 3).
+// the persist:root listener in ai/editorial-controls-plan.md §3.2 item 3;
+// persist:root itself no longer exists — FE-1.1 removes it on load, and
+// the storage event that removal causes in other tabs is ignored here).
 //
 // The value is ONLY a random transition id. It carries no user id, role or
 // token: it is an invalidation signal, never a credential or an account

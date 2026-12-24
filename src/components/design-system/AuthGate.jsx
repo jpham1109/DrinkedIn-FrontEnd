@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { useSelector } from 'react-redux'
-import { selectCurrentUser, useGetUserQuery } from '../../features/auth/authSlice'
+import { useGetUserQuery } from '../../features/auth/authSlice'
+import { selectAuthPresence } from '../../features/session/sessionSlice'
 import { ButtonLink } from './Button'
 import { Overlay } from './Overlay'
 
@@ -9,13 +10,11 @@ import { Overlay } from './Overlay'
 //
 // v0's version took `status` as a prop supplied by a prototype-only page
 // wrapper. The real app has no such wrapper, so this derives status itself
-// from the same tri-state check already proven in ProtectedRoute.jsx and
-// NavBar.jsx (`isUninitialized || isLoading` -> 'checking'), reading the
-// same useGetUserQuery() cache entry App.jsx's bootstrap effect already
-// subscribes to — this adds no new request. Deliberately NOT extracted into
-// a shared hook alongside ProtectedRoute/NavBar's copies of this same check:
-// out of scope for this PR (no unnecessary refactoring of auth
-// infrastructure already working and tested).
+// from the session's account status via selectAuthPresence
+// (features/session/sessionSlice.js, FE-1.1) — the same selector
+// ProtectedRoute.jsx and NavBar.jsx use: 'checking', 'loggedIn',
+// 'loggedOut' or 'unavailable'. Its useGetUserQuery() call shares the
+// cache entry App.jsx's bootstrap already subscribes to (no new request).
 const AuthGateContext = React.createContext(null)
 
 export function useAuthGate() {
@@ -38,15 +37,18 @@ const copy = {
 }
 
 export function AuthGateProvider({ children }) {
-	const currentUser = useSelector(selectCurrentUser)
-	const { isLoading, isUninitialized } = useGetUserQuery()
-	const status = isUninitialized || isLoading ? 'checking' : currentUser ? 'loggedIn' : 'loggedOut'
+	// Same /me cache entry as App.jsx (no extra request).
+	useGetUserQuery()
+	// FE-1.1 (D1): from the session's account status — 'checking',
+	// 'loggedIn', 'loggedOut' or 'unavailable' (sessionSlice.js).
+	const status = useSelector(selectAuthPresence)
 
 	const [intent, setIntent] = React.useState(null)
 
-	// Intentionally no branch runs `action` during 'checking' — requireAuth
-	// is a silent no-op then, so a click mid-check can neither flash an
-	// authenticated action through nor wrongly show the logged-out prompt.
+	// Intentionally no branch runs `action` during 'checking' or
+	// 'unavailable' — requireAuth is a silent no-op then, so a click while
+	// the account is unknown can neither send an authenticated action nor
+	// wrongly show the logged-out prompt.
 	const requireAuth = React.useCallback(
 		(nextIntent, action) => {
 			if (status === 'loggedIn') action()

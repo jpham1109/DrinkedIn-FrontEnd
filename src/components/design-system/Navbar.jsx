@@ -90,6 +90,11 @@ function NavLink({ to, label, current, onClick }) {
 // to close. Preserves the previous NavBar's existing behavior of closing
 // the mobile menu on every link, not just logout.
 function AccountArea({ status, user, onLogout, onLinkClick }) {
+	// The account couldn't be loaded (FE-1.1, D1): neither logged-in nor
+	// logged-out controls, and no endless loading placeholder — App shows
+	// the account-unavailable notice and its retry.
+	if (status === 'unavailable') return null
+
 	if (status === 'checking') {
 		return (
 			<div className="flex items-center gap-3" aria-live="polite">

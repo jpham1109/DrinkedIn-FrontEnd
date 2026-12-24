@@ -195,8 +195,8 @@ const CocktailDetail = () => {
 	// Draft visibility (FE-1). The backend only returns a draft to an
 	// editor's session, and every session change resets this cache. As a
 	// second line of defense, a draft renders only for an account /me has
-	// confirmed as an editor in this session: never on a persisted,
-	// provisional or unconfirmed account, and never while the account is
+	// confirmed as an editor in this session: never on a provisional or
+	// unconfirmed account, and never while the account is
 	// still being checked. This is the editor's preview of their own draft,
 	// not editor gating (FE-2).
 	if (cocktail.published_at == null && !isConfirmedEditor) {

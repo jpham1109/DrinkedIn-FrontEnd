@@ -14,6 +14,7 @@ import {
 import { refreshCsrfToken } from '../../features/csrf/csrfSlice'
 import {
 	selectAccountStatus,
+	selectAuthPresence,
 	selectSessionEpoch,
 	useSessionGuard,
 } from '../../features/session/sessionSlice'
@@ -28,16 +29,14 @@ const NavBar = () => {
 	const store = useStore()
 	const navigate = useNavigate()
 
-	// Auth-state revalidation (persisted state vs. the live Rails session)
-	// happens once at app bootstrap, in App.jsx — not here. NavBar only
-	// renders whatever `currentUser` currently is; it doesn't own
-	// verifying it. See App.jsx for the /me reconciliation logic.
-	//
-	// Shares that same app-mount query's cache entry (see ProtectedRoute)
-	// so nav doesn't flash logged-out links before the initial check
-	// resolves (ai/auth-migration-plan.md PR 4).
-	const { isLoading, isUninitialized } = useGetUserQuery()
-	const status = isUninitialized || isLoading ? 'checking' : currentUser ? 'loggedIn' : 'loggedOut'
+	// The account is verified by GET /me (App.jsx bootstrap, applied by the
+	// session base query); NavBar only renders it. Shares that /me cache
+	// entry (no extra request). The status comes from the session's account
+	// status (FE-1.1, D1), so nav neither flashes logged-out links before /me
+	// settles nor shows them when /me failed ('unavailable': unknown, not
+	// logged out — App's notice offers the retry).
+	useGetUserQuery()
+	const status = useSelector(selectAuthPresence)
 	const [logoutSession] = useLogoutSessionMutation()
 
 	// Surfaces a confirmed logout failure (see handleLogOut below) instead

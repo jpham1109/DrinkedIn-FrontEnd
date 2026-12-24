@@ -3,10 +3,8 @@ import { useCallback } from 'react'
 import { useStore } from 'react-redux'
 
 // Client-side session state (ai/editorial-controls-plan.md §3.2, FE-1).
-// Deliberately NOT persisted (registered beside `csrf` in app/store.js,
-// outside redux-persist): the epoch only has meaning for requests issued by
-// this page load, and a rehydrated value arriving after startup requests
-// began would mark their responses stale.
+// Memory-only, like all application state (app/store.js, FE-1.1): the
+// epoch only has meaning for requests issued by this page load.
 //
 // This module imports nothing from the API layer, so apiSlice.js, authSlice
 // and csrfSlice can all depend on it without an import cycle.
@@ -24,7 +22,9 @@ import { useStore } from 'react-redux'
 //             unconfirmed  /me failed for a reason other than 401
 //             anonymous    no session
 //           Only `confirmed` may enable editorial functionality. A
-//           persisted, provisional or unconfirmed account never does.
+//           provisional (login/signup response) or unconfirmed account
+//           never does. After a reload the account starts empty and
+//           'unknown' (no account is persisted, FE-1.1).
 const initialState = { epoch: 0, account: 'unknown' }
 
 const sessionSlice = createSlice({
@@ -50,7 +50,7 @@ const sessionSlice = createSlice({
 		},
 		// /me for the current session returned a different account or role
 		// than the one stored (another tab's change not yet signalled, a
-		// persisted account corrected at startup, a role change). An
+		// provisional login account corrected by /me, a role change). An
 		// authorization change is a new epoch: requests issued for the
 		// previous account are obsolete. authSlice REPLACES the account.
 		accountSwitched: (state) => {
@@ -78,7 +78,10 @@ export const {
 export default sessionSlice.reducer
 
 // Tolerates a store without the session reducer (older isolated test
-// stores): every request then counts as current, i.e. today's behavior.
+// stores): every request then counts as current. Note that such a store's
+// account status stays 'unknown', so selectAuthPresence reports 'checking'
+// forever: a test store that renders NavBar, AuthGate or ProtectedRoute
+// must include the session reducer, as the application store does.
 export const selectSessionEpoch = (state) => state.session?.epoch ?? 0
 export const selectAccountStatus = (state) => state.session?.account ?? 'unknown'
 export const selectIsAccountChecking = (state) => {
@@ -86,6 +89,25 @@ export const selectIsAccountChecking = (state) => {
 	return status === 'unknown' || status === 'hydrating'
 }
 export const selectIsAccountConfirmed = (state) => selectAccountStatus(state) === 'confirmed'
+// How the UI should treat the visitor (FE-1.1, founder decision D1):
+//   checking     /me hasn't settled for this session yet
+//   loggedIn     an account is stored: confirmed by /me, or the provisional
+//                login/signup account whose /me failed ('unconfirmed' — it
+//                can still log out, and nothing editorial is enabled)
+//   loggedOut    the backend said there is no session (/me 401, or a
+//                confirmed logout/expiry)
+//   unavailable  /me failed and no account is stored: whether there is a
+//                session is unknown. Temporarily unavailable, NOT logged
+//                out — App shows the account notice with its retry.
+// Decided from the session's account status: a missing account object alone
+// is never evidence of logout.
+export const selectAuthPresence = (state) => {
+	const status = selectAccountStatus(state)
+	if (status === 'anonymous') return 'loggedOut'
+	if (status === 'unknown' || status === 'hydrating') return 'checking'
+	return state.auth?.user ? 'loggedIn' : 'unavailable'
+}
+
 // The authoritative editor check FE-2's useEditorStatus/EditorRoute build on.
 export const selectIsConfirmedEditor = (state) =>
 	selectIsAccountConfirmed(state) && state.auth?.user?.editor === true
