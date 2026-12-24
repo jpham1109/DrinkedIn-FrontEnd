@@ -2,7 +2,7 @@ import React from 'react'
 import ReactDOM from 'react-dom'
 import { Provider } from 'react-redux'
 import { BrowserRouter as Router } from 'react-router-dom'
-import store, { persistor } from './app/store'
+import store from './app/store'
 import App from './components/App/App'
 import { categoriesApi } from './features/categories/categoriesSlice'
 // Self-hosted V1 design-system fonts (ai/v1-redesign-plan.md PR1,
@@ -17,7 +17,6 @@ import '@fontsource-variable/fraunces/full-italic.css'
 import '@fontsource-variable/instrument-sans'
 import './index.css'
 import reportWebVitals from './reportWebVitals'
-import { PersistGate } from 'redux-persist/integration/react'
 import { cocktailsApi } from './features/cocktails/cocktailsSlice'
 
 async function start() {
@@ -27,13 +26,11 @@ async function start() {
 
 ReactDOM.render(
 	<Provider store={store}>
-		<PersistGate loading={null} persistor={persistor}>
-			<React.StrictMode>
-				<Router>
-					<App />
-				</Router>
-			</React.StrictMode>
-		</PersistGate>
+		<React.StrictMode>
+			<Router>
+				<App />
+			</Router>
+		</React.StrictMode>
 	</Provider>,
 	document.getElementById('root')
 )

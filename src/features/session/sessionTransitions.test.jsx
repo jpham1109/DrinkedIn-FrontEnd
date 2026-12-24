@@ -91,7 +91,7 @@ function createTestStore({ user } = {}) {
 		middleware: (gDM) => gDM().concat(apiSlice.middleware, recorder),
 		preloadedState: { csrf: { token: 'initial-token' } },
 	})
-	if (user) store.dispatch(setCredentials({ user })) // a persisted account
+	if (user) store.dispatch(setCredentials({ user })) // a stored account: in the app, a provisional login/signup account (nothing is persisted since FE-1.1)
 	const resets = () => actions.filter((a) => a.type === apiSlice.util.resetApiState.type).length
 	return { store, actions, resets }
 }
@@ -178,7 +178,7 @@ describe('startup', () => {
 		expect(signalValue()).toBeNull()
 	})
 
-	it('persisted account with no session (/me 401): one reset, then no loop', async () => {
+	it('stored account with no session (/me 401): one reset, then no loop', async () => {
 		const fetchMock = mockFetch({ 'GET /me': [unauthorized], 'GET /csrf_token': [csrf('fresh')] })
 		const { store, resets } = createTestStore({ user: editor })
 		render(<Provider store={store}><MeSubscriber /></Provider>)
@@ -192,7 +192,7 @@ describe('startup', () => {
 		expect(selectAccountStatus(store.getState())).toBe('anonymous')
 	})
 
-	it('persisted account A, /me returns B: one reset, B replaces A, no loop', async () => {
+	it('stored account A, /me returns B: one reset, B replaces A, no loop', async () => {
 		const fetchMock = mockFetch({ 'GET /me': [ok(member)] })
 		const { store, resets } = createTestStore({ user: editor })
 		render(<Provider store={store}><MeSubscriber /></Provider>)
@@ -206,13 +206,13 @@ describe('startup', () => {
 		expect(selectIsConfirmedEditor(store.getState())).toBe(false)
 	})
 
-	it('/me server error: account unconfirmed, a persisted editor flag grants nothing', async () => {
+	it('/me server error: account unconfirmed, a stored editor flag grants nothing', async () => {
 		mockFetch({ 'GET /me': [serverError] })
 		const { store } = createTestStore({ user: editor })
 		render(<Provider store={store}><MeSubscriber /></Provider>)
 
 		await waitFor(() => expect(selectAccountStatus(store.getState())).toBe('unconfirmed'))
-		expect(store.getState().auth.user.editor).toBe(true) // still persisted…
+		expect(store.getState().auth.user.editor).toBe(true) // still stored…
 		expect(selectIsConfirmedEditor(store.getState())).toBe(false) // …but never authoritative
 	})
 })
@@ -1056,7 +1056,7 @@ describe('draft cards', () => {
 		)
 	}
 
-	it('an unconfirmed (persisted) editor account never renders a draft card', async () => {
+	it('an unconfirmed (stored) editor account never renders a draft card', async () => {
 		mockFetch({ 'GET /cocktails': [ok([PUBLISHED, DRAFT])], 'GET /me': [serverError] })
 		const { store } = createTestStore({ user: editorFromMe })
 		await store.dispatch(cocktailsApi.endpoints.getCocktails.initiate())
@@ -1159,7 +1159,7 @@ describe('cross-tab notifications', () => {
 		expect(selectIsConfirmedEditor(store.getState())).toBe(false)
 	})
 
-	it('ignores unrelated storage keys, including persist:root', async () => {
+	it('ignores unrelated storage keys, including persist:root (removed by FE-1.1 cleanup in other tabs)', async () => {
 		const fetchMock = mockFetch({})
 		const { store, resets } = createTestStore({ user: member })
 		render(<Provider store={store}><SyncedApp /></Provider>)

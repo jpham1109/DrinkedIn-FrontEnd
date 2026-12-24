@@ -11,7 +11,7 @@ import CocktailDetail from './CocktailDetail'
 
 // FE-1 (ai/editorial-controls-plan.md §3.2): a draft detail renders only
 // for an account GET /me has confirmed as an editor in this session —
-// never for a persisted or unconfirmed account, and never while the
+// never for a provisional or unconfirmed account, and never while the
 // account is still being checked.
 
 // jsdom has no <dialog>.showModal()/close() (see Profile.test.jsx).
@@ -210,7 +210,7 @@ describe('CocktailDetail — draft visibility', () => {
 		await waitFor(() => expect(watcher.seen).toBe(true))
 	})
 
-	it('shows the skeleton while /me is pending, then not-found when /me fails with a non-401 error (persisted editor flag)', async () => {
+	it('shows the skeleton while /me is pending, then not-found when /me fails with a non-401 error (stored, unconfirmed editor flag)', async () => {
 		const meHeld = deferred()
 		mockServer({
 			'GET /me': () => ({ ...serverError, hold: meHeld.promise }),
@@ -218,7 +218,8 @@ describe('CocktailDetail — draft visibility', () => {
 			'GET /cocktails/2': () => ok(D1),
 		})
 		const store = createTestStore()
-		// Persisted-style account: claims editor, never confirmed this session.
+		// A stored account (e.g. a provisional login response) that claims
+		// editor but was never confirmed by /me this session.
 		store.dispatch(setCredentials({ user: editorUser }))
 		expect(store.getState().session.account).toBe('unknown')
 		watcher = watchForText('Secret Draft One')

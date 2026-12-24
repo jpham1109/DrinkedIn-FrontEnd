@@ -6,6 +6,7 @@ import { configureStore } from '@reduxjs/toolkit'
 import { apiSlice } from '../api/apiSlice'
 import authReducer, { setCredentials } from '../auth/authSlice'
 import csrfReducer from '../csrf/csrfSlice'
+import sessionReducer from '../session/sessionSlice'
 import { AuthGateProvider, useAuthGate } from '../../components/design-system/AuthGate'
 import { useFollowBartender } from './useFollowBartender'
 
@@ -43,6 +44,9 @@ function createTestStore(currentUser) {
 		reducer: {
 			auth: authReducer,
 			csrf: csrfReducer,
+			// As in the application store: AuthGate's status comes from the
+			// session's account status (FE-1.1), confirmed by the /me below.
+			session: sessionReducer,
 			[apiSlice.reducerPath]: apiSlice.reducer,
 		},
 		middleware: (getDefaultMiddleware) => getDefaultMiddleware().concat(apiSlice.middleware),
@@ -127,8 +131,8 @@ describe('useFollowBartender', () => {
 		// this hook — it's left exactly as it was before the click, not
 		// mutated with the bare { id, follower_id, followee_id } response
 		// POST /follows returned. Any update to it now only ever comes from
-		// the backend's own enriched /me payload, via App.jsx's existing
-		// setCredentials sync — a separate, already-tested mechanism this
+		// the backend's own enriched /me payload, applied by the session base
+		// query's /me reconciliation — a separate, already-tested mechanism this
 		// hook no longer races against.
 		expect(store.getState().auth.user.followed_users).toEqual([])
 	})

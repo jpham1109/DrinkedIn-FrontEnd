@@ -62,7 +62,7 @@ const CocktailCard = ({ id }) => {
 	// Draft visibility (FE-1): public lists already exclude drafts, but cards
 	// are also rendered by id (Profile's tabs). A draft card renders only for
 	// an account /me has confirmed as an editor in this session — never for a
-	// persisted, provisional or unconfirmed one.
+	// provisional or unconfirmed one.
 	if (cocktail.published_at == null && !isConfirmedEditor) return null
 
 	const { name, ingredients, photo, bartender } = cocktail
