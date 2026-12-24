@@ -24,7 +24,7 @@ DrinkedIn.
   list, with search and sorting.
 - Cocktail detail pages with ingredients, method, category and creator
   attribution.
-- Sign up, log in and log out with a server-side session.
+- Sign up, log in and log out with Rails cookie-based session authentication.
 - Like cocktails and follow bartenders. Visitors who aren't logged in are
   prompted to log in or sign up instead.
 - A profile page with the member's creations, liked cocktails, the people
@@ -175,9 +175,10 @@ The production web client is a Render **Static Site**, defined in
   [`public/_redirects`](public/_redirects) and the `routes` block in
   `render.yaml` both configure this, and are kept in sync deliberately.
 
-In production the API and web client run on different sites. The API's
-session cookie is therefore issued with `SameSite=None; Secure`, and the
-API's `CLIENT_URL` must be exactly this static site's origin.
+The API's production configuration currently issues its session cookie with
+`SameSite=None; Secure`, so the cookie is sent on cross-site requests from
+the web client. The API's `CLIENT_URL` must be exactly this static site's
+origin.
 
 ## Troubleshooting
 
